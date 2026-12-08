@@ -44,7 +44,7 @@
 #define W_SIMPLEREGION 2
 #define W_COMPLEXREGION 3
 #define W_TRANSPARENT 1
-#define W_DT_LABEL 0x825                /* DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX */
+#define W_DT_LABEL 0x8825               /* center | vcenter | singleline | noprefix | end_ellipsis */
 #define W_SRCCOPY 0x00CC0020
 #define W_DIB_RGB_COLORS 0
 #define W_BIH_SIZE 0                    /* BITMAPINFOHEADER */
@@ -62,10 +62,23 @@
 /* draw.h icons */
 #define DIC_RECT 0
 #define DIC_UNDO 11
+#define DIC_MORE 23
+#define DIC_RANDOM_MOSAIC 24
+#define DIC_LONG_RIGHT 26
 /* what the property bar holds (VIS_PB_RUNS): runs of buttons */
 #define PB_SIZES 1
 #define PB_COLORS 2
+#define PB_FINE 8
+#define PB_LENS (PB_FINE | PB_COLORS)
+#define PB_RANDOM 16
 #define PB_ORDER 4                      /* "to the front", "to the back", at the left: an annotation is picked */
+/* The three bytes after Visual.handles hold the fitted bar geometry. */
+#define VIS_BAR_BTN (VIS_HANDLES + 1)
+#define VIS_BAR_PAD (VIS_HANDLES + 2)
+#define VIS_BAR_SEP (VIS_HANDLES + 3)
+#define PB_THREE_STYLES 32               /* three shapes or line styles, otherwise two arrow styles */
+#define PB_OPACITY 64                    /* highlighter opacity menu */
+#define PB_STROKE 128                    /* use the line/arrow previews for the style run */
 /* present.h parts */
 #define PR_TOP 0
 #define PR_LABEL 1
@@ -117,6 +130,7 @@
         .balign 4
 .Lf_half:       .long 0x3F000000                /* 0.5f */
 .Lf_1_5:        .long 0x3FC00000                /* 1.5f */
+.Lf_8:          .long 0x41000000                /* 8.0f */
 .Lf_rad:        .long 0x400CCCCD, 0x40666666, 0x40ACCCCD        /* 2.2f, 3.6f, 5.4f */
         .balign 2
 /* L"" */
@@ -137,12 +151,15 @@
 .Lpanel_pass: .byte PASS_LABEL, PASS_MAG, PASS_BAR, PASS_BAR, PASS_TIP
 /* by tool: the runs of its property bar (a mosaic has no color, a spotlight neither
  * size nor color; the magnifier's sizes are its factors) */
-.Lpb_of: .byte 0, PB_SIZES | PB_COLORS, PB_SIZES | PB_COLORS, PB_SIZES | PB_COLORS, PB_SIZES | PB_COLORS
-         .byte PB_SIZES | PB_COLORS, PB_SIZES | PB_COLORS, PB_SIZES, PB_SIZES | PB_COLORS, PB_SIZES | PB_COLORS
-         .byte 0, PB_SIZES | PB_COLORS
+.Lpb_of: .byte 0, PB_THREE_STYLES | PB_FINE | PB_SIZES | PB_COLORS, PB_THREE_STYLES | PB_FINE | PB_SIZES | PB_COLORS
+         .byte PB_STROKE | PB_THREE_STYLES | PB_FINE | PB_SIZES | PB_COLORS, PB_STROKE | PB_FINE | PB_SIZES | PB_COLORS
+         .byte PB_FINE | PB_SIZES | PB_COLORS, PB_OPACITY | PB_FINE | PB_SIZES | PB_COLORS, PB_RANDOM | PB_FINE | PB_SIZES, PB_FINE | PB_SIZES | PB_COLORS, PB_FINE | PB_SIZES | PB_COLORS
+         .byte 0, PB_LENS
         .if . - .Lpb_of - T_COUNT
         .error "one entry per tool"
         .endif
+/* By PB_* mask: button count (low nibble) and separator count (high nibble). */
+.Lpb_counts: .byte 0x00, 0x03, 0x08, 0x1B, 0x02, 0x15, 0x1A, 0x2D
 
 /* ---- state of this part -------------------------------------------------------------- */
 
@@ -182,7 +199,9 @@ ovp_scale_key:
 .Lrad:          .space 12               /* the size discs' radii: rad[i] * O.s */
 .Ltw:           .space 4                /* tool bar width */
 .Lth:           .space 4                /* bar height */
-.Lpw:           .space 4 * PB_ORDER * 2 /* property bar width by what it holds (PB_*); 0: no bar */
+.Ltb_buttons:   .space 4
+.Ltb_seps:      .space 4
+.Lpw:           .space 4 * PB_STROKE * 2 /* property bar width by PB_* mask */
 .Lmag_w:        .space 4
 .Lmag_h:        .space 4
 /* measured text widths: valid for one font (handle, scale), measuring DC and language */
@@ -195,7 +214,9 @@ ovp_scale_key:
 .Llab_w:        .space 4                /* for this bright size */
 .Llab_h:        .space 4
 .Llab_cx:       .space 4
-.Ltip_cx:       .space 4 * 64           /* by tooltip id; the magnifier's sizes at their ids + 3 */
+.Ltip_cx:       .space 4 * 64           /* by tooltip id */
+        .globl toolbar_tip_valid
+toolbar_tip_valid:
 .Ltip_ok:       .space 64
 .Lclipped:      .space 1                /* band_clip ran since the band DC's clip was last reset */
 .Lpass:         .space 1                /* composition mode: PASS_* of the band being painted */
@@ -337,15 +358,19 @@ SFUNC scale_tab
         /* bars: buttons and separators of the toolbar's order */
         xor ecx, ecx                            /* separators */
         xor edx, edx
-        mov r8, qword ptr [rip + tb_order]
+        cmp edx, dword ptr [rip + capture_count]
+        je 2f
+        lea r8, [rip + capture_order]
 1:      mov eax, dword ptr [r8 + rdx*4]
         shr eax, 31
         add ecx, eax
         inc edx
-        cmp edx, dword ptr [rip + tb_count]
+        cmp edx, dword ptr [rip + capture_count]
         jb 1b
-        mov edx, dword ptr [rip + tb_count]
+2:      mov edx, dword ptr [rip + capture_count]
         sub edx, ecx                            /* buttons */
+        mov dword ptr [rip + .Ltb_buttons], edx
+        mov dword ptr [rip + .Ltb_seps], ecx
         imul edx, dword ptr [rip + .Ls30]
         imul ecx, dword ptr [rip + .Ls9]
         add edx, ecx
@@ -360,6 +385,7 @@ SFUNC scale_tab
         mov edx, 1
 2:      mov eax, dword ptr [rip + .Ls4]
         add eax, eax
+        /* The magnifier row is measured against its caption in place_toolbar. */
         sub eax, dword ptr [rip + .Ls9]
         test edx, PB_SIZES
         jz 3f
@@ -369,14 +395,31 @@ SFUNC scale_tab
 3:      test edx, PB_COLORS
         jz 4f
         lea eax, [rax + rcx*8]
+        add eax, ecx                           /* eight swatches and screen sampler */
         add eax, dword ptr [rip + .Ls9]
 4:      test edx, PB_ORDER
         jz 5f
         lea eax, [rax + rcx*2]
         add eax, dword ptr [rip + .Ls9]
-5:      mov dword ptr [r8 + rdx*4], eax
+5:      test edx, PB_THREE_STYLES | PB_STROKE
+        jz 6f
+        lea eax, [rax + rcx*2]
+        add eax, dword ptr [rip + .Ls9]
+        test edx, PB_THREE_STYLES
+        jz 6f
+        add eax, ecx
+6:      test edx, PB_FINE
+        jz 91f
+        .rept SLIDER_UNITS             /* metrics initialization preserves r9 */
+        add eax, ecx
+        .endr
+91:     test edx, PB_RANDOM | PB_OPACITY
+        jz .Lst_store_pw
+        add eax, ecx
+.Lst_store_pw:
+        mov dword ptr [r8 + rdx*4], eax
         inc edx
-        cmp edx, PB_ORDER * 2
+        cmp edx, PB_STROKE * 2
         jb 2b
         mov eax, dword ptr Ov(OV_S)
         mov dword ptr [rip + .Lst_key], eax
@@ -908,12 +951,38 @@ SFUNC put_int
 ENDF
 
 /* ecx = toolbar id, edx = the property bar's tool -> rax = the id's tooltip text in
- * the language in use, "" for an id without one. The tools, the commands, the three
- * sizes (the magnifier's: its factors) and the eight colors are each a run of
+ * the language in use, "" for an id without one. The tools, commands and three
+ * sizes are each a run of
  * consecutive ids, and a run of consecutive texts in the same order (lang_text.h):
  * the text is the run's first one plus the id's place in the run. Clobbers rcx. */
 SFUNC tip_text
         ENDPROLOG
+        lea eax, [rcx - B_SAMPLE]
+        cmp eax, B_STROKE_STYLE + 2 - B_SAMPLE
+        jbe .Ltip_style
+        cmp ecx, B_FINE
+        je size_tip
+        cmp ecx, B_RANDOM_MOSAIC
+        jne .Ltip_standard
+        TR rax, P_RANDOM_MOSAIC
+        ret
+.Ltip_standard:
+        cmp ecx, B_LONG_RIGHT
+        jne .Ltip_standard_range
+        TR rax, TIP_LONG_RIGHT
+        ret
+.Ltip_standard_range:
+        cmp ecx,B_LAST
+        ja 8f
+        lea rax,[rip+toolbar_override]
+        mov rax,qword ptr [rax+rcx*8]
+        test rax,rax
+        jnz 9f
+8:      cmp ecx, B_MORE
+        jne 6f
+        TR rax, TIP_MORE
+9:      ret
+6:
         lea eax, [rcx - T_RECT]
         cmp eax, T_LAST - T_RECT
         ja 1f
@@ -930,20 +999,15 @@ SFUNC tip_text
         cmp eax, 2
         ja 3f
         mov rcx, qword ptr [rip + g_tr]
-        cmp edx, T_LENS
-        je 5f
         mov rax, qword ptr [rcx + rax*8 + 8 * S_TIP_SIZE0]
-        ret
-5:      mov rax, qword ptr [rcx + rax*8 + 8 * S_TIP_ZOOM2]
         ret
 3:      lea eax, [rcx - B_COLOR]
         cmp eax, 7
-        ja 4f
-        mov rcx, qword ptr [rip + g_tr]
-        mov rax, qword ptr [rcx + rax*8 + 8 * S_COLOR_RED]
+        jbe .Ltip_style
+        lea rax, [rip + .Lw_empty]
         ret
-4:      lea rax, [rip + .Lw_empty]
-        ret
+.Ltip_style:
+        jmp ov_style_tip
 ENDF
 
 /* eax = what the property bar holds (PB_*), ecx = the picked annotation's tool, else
@@ -957,6 +1021,8 @@ SFUNC pb_runs
         imul rax, rax, AN_BYTES
         add rax, qword ptr Ov(OV_ANN)
         mov ecx, dword ptr [rax + AN_TOOL]
+        cmp ecx, T_LENS
+        je 1f
         lea rax, [rip + .Lpb_of]
         movzx eax, byte ptr [rax + rcx]
         or eax, PB_ORDER
@@ -1017,6 +1083,20 @@ ENDF
         add rsi, ITEM_BYTES
 .endm
 
+/* The lens row consists of one measured control, eight swatches and the
+ * eyedropper. Decode its actual control width from the stored row rectangle,
+ * so painting and hit testing use the same frozen layout. */
+.macro LENS_CONTROL_WIDTH dst, visual, scratch
+        mov \dst, dword ptr [\visual + VIS_PB + RC_R]
+        sub \dst, dword ptr [\visual + VIS_PB + RC_L]
+        movzx \scratch, byte ptr [\visual + VIS_BAR_PAD]
+        sub \dst, \scratch
+        sub \dst, \scratch
+        movzx \scratch, byte ptr [\visual + VIS_BAR_BTN]
+        imul \scratch, \scratch, 9
+        sub \dst, \scratch
+.endm
+
 /* int tb_items(const Visual *v, Item *it) */
 FUNC tb_items
         PUSHREG rbx
@@ -1025,7 +1105,6 @@ FUNC tb_items
         PUSHREG r12
         ALLOC 40
         ENDPROLOG
-        ST_ENSURE
         xor eax, eax
         mov r8d, dword ptr [rcx + VIS_TB + RC_L]
         mov r9d, dword ptr [rcx + VIS_TB + RC_T]
@@ -1036,23 +1115,18 @@ FUNC tb_items
         mov rbx, rcx
         mov rsi, rdx                            /* next item */
         mov qword ptr [rsp + 32], rdx           /* the first */
-        mov r10d, dword ptr [rip + .Ls30]       /* bs */
-        mov r11d, dword ptr [rip + .Ls4]        /* pad */
+        movzx r10d, byte ptr [rbx + VIS_BAR_BTN]
+        movzx r11d, byte ptr [rbx + VIS_BAR_PAD]
         add r8d, r11d                           /* x */
         add r9d, r11d                           /* y */
         lea r12d, [r9 + r10]                    /* y + bs */
-        mov rdi, qword ptr [rip + tb_order]
-        xor ecx, ecx
-.Lti_order:
-        mov edx, dword ptr [rdi + rcx*4]
-        test edx, edx
-        jns 1f
-        add r8d, dword ptr [rip + .Ls9]
-        jmp 2f
-1:      TB_ITEM edx
-2:      inc ecx
-        cmp ecx, dword ptr [rip + tb_count]
-        jb .Lti_order
+        mov rcx,rbx
+        mov rdx,rsi
+        call capture_bar_items
+        imul eax,eax,ITEM_BYTES
+        add rsi,rax
+        movzx r10d,byte ptr [rbx+VIS_BAR_BTN]
+        movzx r11d,byte ptr [rbx+VIS_BAR_PAD]
         mov r8d, dword ptr [rbx + VIS_PB + RC_L]
         mov r9d, dword ptr [rbx + VIS_PB + RC_T]
         cmp dword ptr [rbx + VIS_PB + RC_R], r8d
@@ -1063,11 +1137,19 @@ FUNC tb_items
         add r9d, r11d
         lea r12d, [r9 + r10]
         mov eax, dword ptr [rbx + VIS_PB_RUNS]  /* each run, a separator's room between two */
+        cmp eax, PB_LENS
+        jne .Lti_runs
+        LENS_CONTROL_WIDTH r10d, rbx, r11d
+        TB_ITEM B_FINE
+        movzx r10d, byte ptr [rbx + VIS_BAR_BTN]
+        jmp .Lti_colors
+.Lti_runs:
         test al, PB_ORDER
         jz 2f
         TB_ITEM B_FRONT
         TB_ITEM B_BACK
-        add r8d, dword ptr [rip + .Ls9]
+        movzx edx, byte ptr [rbx + VIS_BAR_SEP]
+        add r8d, edx
 2:      test al, PB_SIZES
         jz 4f
         mov edx, B_SIZE
@@ -1075,14 +1157,46 @@ FUNC tb_items
         inc edx
         cmp edx, B_SIZE + 3
         jb 3b
-        add r8d, dword ptr [rip + .Ls9]
-4:      test al, PB_COLORS
+        test al, PB_FINE
+        jz 91f
+        imul r10d, r10d, SLIDER_UNITS
+        TB_ITEM B_FINE
+        movzx r10d, byte ptr [rbx + VIS_BAR_BTN]
+        test al, PB_OPACITY
+        jz 90f
+        TB_ITEM B_OPACITY
+90:
+        test al, PB_RANDOM
+        jz 91f
+        TB_ITEM B_RANDOM_MOSAIC
+91:
+        movzx edx, byte ptr [rbx + VIS_BAR_SEP]
+        add r8d, edx
+4:      test al, PB_THREE_STYLES | PB_STROKE
+        jz .Lti_colors
+        mov edx, B_FILL
+        test al, PB_STROKE
+        jz 6f
+        mov edx, B_STROKE_STYLE
+6:      TB_ITEM edx
+        inc edx
+        TB_ITEM edx
+        test al, PB_THREE_STYLES
+        jz .Lti_after_styles
+        inc edx
+        TB_ITEM edx
+.Lti_after_styles:
+        movzx edx, byte ptr [rbx + VIS_BAR_SEP]
+        add r8d, edx
+.Lti_colors:
+        test al, PB_COLORS
         jz .Lti_count
         mov edx, B_COLOR
 5:      TB_ITEM edx
         inc edx
         cmp edx, B_COLOR + 8
         jb 5b
+        TB_ITEM B_SAMPLE
 .Lti_count:
         mov rax, rsi                            /* (end - it) / ITEM_BYTES */
         sub rax, qword ptr [rsp + 32]
@@ -1113,7 +1227,7 @@ ENDF
 /* In tb_hit: the property bar's run of n buttons from id0, x = edx from its left, bs = r9d:
  * eax = the button's id there (to 9f), or x moved past the run and its separator (to 8f
  * when it falls in the separator) */
-.macro HIT_RUN id0, n
+.macro HIT_RUN id0, n, separator=1
         mov eax, \id0
 95:     cmp edx, r9d
         jl 9f
@@ -1121,25 +1235,30 @@ ENDF
         inc eax
         cmp eax, \id0 + \n
         jb 95b
-        sub edx, dword ptr [rip + .Ls9]
+        .if \separator
+        movzx eax, byte ptr Ov(OV_VIS + VIS_BAR_SEP)
+        sub edx, eax
         js 8f
+        .endif
 .endm
 
 /* int tb_hit(POINT p): rcx = p (x low, y high) -> the id of the button at p, -1 elsewhere on
  * the bars, 0 off them. The bar holding p is walked as tb_items lays it out. */
-FUNC tb_hit
+HFUNC tb_hit, 16
         ALLOC 40
         ENDPROLOG
         mov edx, ecx                            /* x */
         shr rcx, 32                             /* y */
         lea r8, Ov(OV_VIS + VIS_TB)
         INSIDE r8, 1f
-        jmp 2f
+        xchg ecx,edx
+        call capture_bar_hit             /* monitor-relative point, split by INSIDE above */
+        add rsp,40
+        ret
 1:      lea r8, Ov(OV_VIS + VIS_PB)
         INSIDE r8, 7f
-2:      ST_ENSURE
-        mov r9d, dword ptr [rip + .Ls30]        /* bs */
-        mov eax, dword ptr [rip + .Ls4]         /* from the first button's corner */
+2:      movzx r9d, byte ptr Ov(OV_VIS + VIS_BAR_BTN)
+        movzx eax, byte ptr Ov(OV_VIS + VIS_BAR_PAD)  /* from the first button's corner */
         sub edx, dword ptr [r8 + RC_L]
         sub edx, eax
         sub ecx, dword ptr [r8 + RC_T]
@@ -1148,34 +1267,73 @@ FUNC tb_hit
         jae 8f                                  /* above or below the buttons */
         test edx, edx
         js 8f
-        lea rax, Ov(OV_VIS + VIS_PB)
-        cmp r8, rax
-        je 5f
-        mov r10, qword ptr [rip + tb_order]     /* the tool bar: its order */
-        xor r11d, r11d
-3:      cmp r11d, dword ptr [rip + tb_count]
-        jae 8f
-        mov eax, dword ptr [r10 + r11*4]
-        inc r11d
-        test eax, eax
-        js 4f
-        cmp edx, r9d
-        jl 9f
-        sub edx, r9d
-        jmp 3b
-4:      sub edx, dword ptr [rip + .Ls9]         /* a separator */
-        jns 3b
-        jmp 8f
 5:      mov r10d, dword ptr Ov(OV_VIS + VIS_PB_RUNS)    /* the property bar: its runs */
+        cmp r10d, PB_LENS
+        jne .Lhit_runs
+        lea r8, Ov(OV_VIS)
+        LENS_CONTROL_WIDTH eax, r8, ecx
+        cmp edx, eax
+        jl 93f
+        sub edx, eax
+        jmp .Lhit_colors
+.Lhit_runs:
         test r10d, PB_ORDER
         jz 6f
         HIT_RUN B_FRONT, 2
 6:      test r10d, PB_SIZES
         jz 10f
-        HIT_RUN B_SIZE, 3
-10:     test r10d, PB_COLORS
+        mov eax, B_SIZE
+91:     cmp edx, r9d
+        jl 9f
+        sub edx, r9d
+        inc eax
+        cmp eax, B_SIZE+3
+        jb 91b
+        test r10d, PB_FINE
+        jz 92f
+        imul eax, r9d, SLIDER_UNITS
+        cmp edx, eax
+        jl 93f
+        sub edx, eax
+        test r10d, PB_OPACITY
+        jz 90f
+        mov eax, B_OPACITY
+        cmp edx, r9d
+        jl 9f
+        sub edx, r9d
+90:
+        test r10d, PB_RANDOM
+        jz 92f
+        mov eax, B_RANDOM_MOSAIC
+        cmp edx, r9d
+        jl 9f
+        sub edx, r9d
+92:     movzx eax, byte ptr Ov(OV_VIS + VIS_BAR_SEP)
+        sub edx, eax
+        js 8f
+        jmp 10f
+93:     mov eax, B_FINE
+        jmp 9f
+10:     test r10d, PB_STROKE
+        jz .Lhit_fill
+        HIT_RUN B_STROKE_STYLE, 2, 0
+        test r10d, PB_THREE_STYLES
+        jz .Lhit_after_styles
+        HIT_RUN B_STROKE_STYLE + 2, 1, 0
+        jmp .Lhit_after_styles
+.Lhit_fill:
+        test r10d, PB_THREE_STYLES
+        jz .Lhit_colors
+        HIT_RUN B_FILL, 3, 0
+.Lhit_after_styles:
+        movzx eax, byte ptr Ov(OV_VIS + VIS_BAR_SEP)
+        sub edx, eax
+        js 8f
+.Lhit_colors:
+        test r10d, PB_COLORS
         jz 8f
-        HIT_RUN B_COLOR, 8
+        HIT_RUN B_COLOR, 8, 0
+        HIT_RUN B_SAMPLE, 1, 0
 8:      mov eax, -1                             /* the bars' background */
         jmp 9f
 7:      xor eax, eax
@@ -1183,8 +1341,8 @@ FUNC tb_hit
         ret
 ENDF
 
-/* void place_label(Visual *v): "w × h" above the bright area (below if no room) */
-FUNC place_label
+/* void place_label(Visual *v): "w 脳 h" above the bright area (below if no room) */
+HFUNC place_label, 48
         PUSHREG rbx
         PUSHREG rsi
         PUSHREG rdi
@@ -1243,10 +1401,18 @@ FUNC place_label
         add ecx, dword ptr [rip + .Ls4]         /* no room above: b.top + S(4) */
 3:      mov r8d, dword ptr [rsp + 32 + RC_L]
         mov r9d, dword ptr [rsp + 32 + RC_R]
+        mov r10d, r9d
+        sub r10d, r8d
+        cmp esi, r10d
+        cmovg esi, r10d
         sub r9d, esi
         CLAMP eax, r8d, r9d, r10d
         mov r8d, dword ptr [rsp + 32 + RC_T]
         mov r9d, dword ptr [rsp + 32 + RC_B]
+        mov r10d, r9d
+        sub r10d, r8d
+        cmp edi, r10d
+        cmovg edi, r10d
         sub r9d, edi
         CLAMP ecx, r8d, r9d, r10d
         mov dword ptr [rbx + VIS_LABEL + RC_L], eax
@@ -1284,6 +1450,12 @@ FUNC place_magnifier
         call mon_rect_at
         mov r8d, dword ptr [rip + .Lmag_w]
         mov r9d, dword ptr [rip + .Lmag_h]
+        cmp byte ptr Ov(OV_PICKER),0
+        je 9f
+        mov eax,dword ptr [rip+.Ls18]
+        add r9d,eax
+        lea r8d,[r8+rax*4]             /* additional room for both readouts and localized hint */
+9:
         mov eax, dword ptr Ov(OV_CUR + PT_X)
         add eax, dword ptr [rip + .Ls20]        /* x */
         lea ecx, [rax + r8]
@@ -1317,8 +1489,206 @@ FUNC place_magnifier
         mov rax, qword ptr Ov(OV_CUR)
         mov qword ptr [rbx + VIS_MAG_PT], rax
         mov al, byte ptr Ov(OV_HEX)
-        mov byte ptr [rbx + VIS_MAG_HEX], al
+        cmp byte ptr Ov(OV_PICKER),0
+        je 9f
+        mov cl,byte ptr [rip+picker_feedback]
+        shl cl,1
+        or al,cl
+9:      mov byte ptr [rbx + VIS_MAG_HEX], al
         add rsp, 48
+        pop rbx
+        ret
+ENDF
+
+/* fit_bars(v, monitor_width, max_row_height, runs): stores shared hit dimensions;
+ * returns the main and property widths in eax and edx. Only used under space pressure. */
+SFUNC fit_bars
+        PUSHREG rbx
+        PUSHREG rsi
+        PUSHREG rdi
+        PUSHREG r12
+        PUSHREG r13
+        PUSHREG r14
+        PUSHREG r15
+        ENDPROLOG
+        mov r11d, edx
+        mov r10d, r8d
+        mov r8d, eax                    /* natural property width before fitting */
+        mov r12d, dword ptr [rip + .Ltb_buttons]
+        mov r13d, dword ptr [rip + .Ltb_seps]
+        cmp byte ptr [rcx + VIS_BAR_ROWS],2
+        jne 8f
+        mov r12d,11
+        xor r13d,r13d
+8:      lea rax, [rip + .Lpb_counts]
+        mov r14d, r9d
+        and r14d, 7
+        movzx r14d, byte ptr [rax + r14]
+        mov r15d, r14d
+        shr r15d, 4
+        and r14d, 15
+        test r9d, PB_COLORS
+        jz 90f
+        inc r14d                       /* screen sampler */
+90:     test r9d, PB_THREE_STYLES | PB_STROKE
+        jz 89f
+        add r14d, 2
+        inc r15d                       /* separator before the styles */
+        test r9d, PB_THREE_STYLES
+        jz 89f
+        inc r14d
+89:     test r9d, PB_FINE
+        jz 91f
+        add r14d, SLIDER_UNITS
+        cmp r9d, PB_LENS
+        jne 91f
+        mov eax, r8d
+        sub eax, dword ptr [rip + .Ls4]
+        sub eax, dword ptr [rip + .Ls4]
+        add eax, dword ptr [rip + .Ls30]
+        dec eax
+        xor edx, edx
+        div dword ptr [rip + .Ls30]
+        mov r14d, eax                   /* size to the actual label and track */
+91:     test r9d, PB_RANDOM | PB_OPACITY
+        jz .Lft_padding
+        inc r14d
+.Lft_padding:
+        mov edi, dword ptr [rip + .Ls4]
+        mov esi, dword ptr [rip + .Ls9]
+.Lft_try:
+        mov r8d, r11d
+        sub r8d, edi
+        sub r8d, edi                            /* monitor width less padding */
+        mov eax, r13d
+        imul eax, esi
+        neg eax
+        add eax, r8d
+        cdq
+        idiv r12d
+        mov ebx, eax
+        test r14d, r14d
+        jz 1f
+        mov eax, r15d
+        imul eax, esi
+        neg eax
+        add eax, r8d
+        cdq
+        idiv r14d
+        cmp ebx, eax
+        cmovg ebx, eax
+1:      mov eax, r10d
+        sub eax, edi
+        sub eax, edi
+        cmp ebx, eax
+        cmovg ebx, eax
+        cmp ebx, dword ptr [rip + .Ls24]        /* preserve a 24-DIP target by trading whitespace first */
+        jge 2f
+        cmp edi, 1
+        jne .Lft_spacing
+        cmp esi, 1
+        je 2f
+.Lft_spacing:
+        mov edi, 1
+        mov esi, 1
+        jmp .Lft_try
+2:      mov eax, dword ptr [rip + .Ls30]
+        cmp ebx, eax
+        cmovg ebx, eax
+        mov eax, 255
+        cmp ebx, eax
+        cmovg ebx, eax
+        mov eax, 1
+        cmp ebx, eax
+        cmovl ebx, eax
+        mov byte ptr [rcx + VIS_BAR_BTN], bl
+        mov byte ptr [rcx + VIS_BAR_PAD], dil
+        mov byte ptr [rcx + VIS_BAR_SEP], sil
+        mov eax, r12d
+        imul eax, ebx
+        imul r13d, esi
+        add eax, r13d
+        lea eax, [rax + rdi*2]
+        xor edx, edx
+        test r14d, r14d
+        jz 3f
+        imul r14d, ebx
+        imul r15d, esi
+        add r14d, r15d
+        lea edx, [r14 + rdi*2]
+3:      pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop rdi
+        pop rsi
+        pop rbx
+        ret
+ENDF
+
+/* free_lane(v, rect, monitor, direction): move rect past intersecting bars and
+ * the size label. A direction of 卤1 is vertical, 卤2 horizontal. The label
+ * itself is passed by address so it is never considered its own obstacle. */
+SFUNC free_lane
+        PUSHREG rbx
+        PUSHREG rsi
+        PUSHREG rdi
+        PUSHREG r12
+        PUSHREG r13
+        ENDPROLOG
+        mov rbx, rcx
+        mov rsi, rdx
+        mov rdi, r8
+        mov r12d, r9d
+        and r12d, 1
+        shl r12d, 2                            /* RECT axis field offset */
+        mov r13d, dword ptr [rsi + r12 + RC_R]
+        sub r13d, dword ptr [rsi + r12 + RC_L]
+.Lfl_try:
+        mov eax, dword ptr [rsi + RC_L]
+        cmp eax, dword ptr [rdi + RC_L]
+        jl .Lfl_no
+        mov eax, dword ptr [rsi + RC_R]
+        cmp eax, dword ptr [rdi + RC_R]
+        jg .Lfl_no
+        mov eax, dword ptr [rsi + RC_T]
+        cmp eax, dword ptr [rdi + RC_T]
+        jl .Lfl_no
+        mov eax, dword ptr [rsi + RC_B]
+        cmp eax, dword ptr [rdi + RC_B]
+        jg .Lfl_no
+        lea r10, [rbx + VIS_TB]
+        OVERLAP rsi, r10, 1f
+        jmp .Lfl_move
+1:      lea r10, [rbx + VIS_PB]
+        OVERLAP rsi, r10, 2f
+        jmp .Lfl_move
+2:      lea r10, [rbx + VIS_LABEL]
+        cmp r10, rsi
+        je 3f
+        OVERLAP rsi, r10, 3f
+.Lfl_move:
+        test r9d, r9d
+        jns 4f
+        mov eax, dword ptr [r10 + r12 + RC_L]
+        sub eax, dword ptr [rip + .Ls4]
+        sub eax, r13d
+        jmp 5f
+4:      mov eax, dword ptr [r10 + r12 + RC_R]
+        add eax, dword ptr [rip + .Ls4]
+5:      mov dword ptr [rsi + r12 + RC_L], eax
+        add eax, r13d
+        mov dword ptr [rsi + r12 + RC_R], eax
+        jmp .Lfl_try
+3:      mov eax, 1
+        jmp .Lfl_ret
+.Lfl_no:
+        xor eax, eax
+.Lfl_ret:
+        pop r13
+        pop r12
+        pop rdi
+        pop rsi
         pop rbx
         ret
 ENDF
@@ -1330,7 +1700,9 @@ ENDF
 #define PT_BELOW 48
 #define PT_ABOVE 64
 #define PT_TMP 80
+#define PT_TIP 84
 #define PT_ITEMS 96
+#define PT_FRAME ((PT_ITEMS + BAR_ITEM_CAP * ITEM_BYTES + 15) & -16)
 FUNC place_toolbar
         PUSHREG rbx
         PUSHREG rsi
@@ -1339,9 +1711,10 @@ FUNC place_toolbar
         PUSHREG r13
         PUSHREG r14
         PUSHREG r15
-        ALLOC 896
+        ALLOC PT_FRAME
         ENDPROLOG
         mov rbx, rcx
+        call prepare_capture_order
         ST_ENSURE
         call pb_runs
         mov dword ptr [rbx + VIS_PB_RUNS], eax
@@ -1350,18 +1723,82 @@ FUNC place_toolbar
         mov r14d, dword ptr [rip + .Ltw]        /* tw */
         lea rcx, [rip + .Lpw]
         mov r15d, dword ptr [rcx + rax*4]       /* pw, 0: no property bar */
+        cmp eax, PB_LENS
+        jne .Lpt_natural_width
+        mov ecx, dword ptr [rip + .Ls30]
+        mov edx, dword ptr [rip + .Ls4]
+        call lens_row_width
+        mov r15d, eax
+.Lpt_natural_width:
         mov esi, dword ptr [rip + .Ls6]         /* gap */
-        mov edi, r13d                           /* total = th + (pw ? gap + th : 0) */
-        test r15d, r15d
-        jz 1f
-        lea edi, [r13 + r13]
-        add edi, esi
-1:      lea rcx, [rsp + PT_M]
+        lea rcx, [rsp + PT_M]
         mov edx, dword ptr Ov(OV_SEL + RC_R)
         dec edx
         mov r8d, dword ptr Ov(OV_SEL + RC_B)
         dec r8d
         call mon_rect_at
+        mov edx, dword ptr [rsp + PT_M + RC_R]
+        sub edx, dword ptr [rsp + PT_M + RC_L]  /* available width */
+        mov r8d, dword ptr [rsp + PT_M + RC_B]
+        sub r8d, dword ptr [rsp + PT_M + RC_T]
+        mov byte ptr [rbx+VIS_BAR_ROWS],1
+        cmp edx,r14d
+        jge 9f
+        mov byte ptr [rbx+VIS_BAR_ROWS],2
+        /* Allow room for a second icon row before fitting the target size. */
+        imul eax,dword ptr [rip+.Ls30],2
+        cmp r8d,eax
+        jge 9f
+        mov byte ptr [rbx+VIS_BAR_ROWS],1
+9:
+        test r15d, r15d
+        jz 1f
+        sub r8d, esi
+        sar r8d, 1
+1:      mov eax, dword ptr [rip + .Ls30]
+        cmp edx, r14d
+        jl .Lpt_fit
+        cmp edx, r15d
+        jl .Lpt_fit
+        cmp r8d, r13d
+        jl .Lpt_fit
+        cmp eax, 255
+        jg .Lpt_fit
+        mov byte ptr [rbx + VIS_BAR_BTN], al
+        mov eax, dword ptr [rip + .Ls4]
+        mov byte ptr [rbx + VIS_BAR_PAD], al
+        mov eax, dword ptr [rip + .Ls9]
+        mov byte ptr [rbx + VIS_BAR_SEP], al
+        jmp .Lpt_dims
+.Lpt_fit:
+        mov eax, r15d
+        mov rcx, rbx
+        mov r9d, dword ptr [rbx + VIS_PB_RUNS]
+        call fit_bars
+        mov r14d, eax
+        mov r15d, edx
+        movzx r13d, byte ptr [rbx + VIS_BAR_BTN]
+        movzx eax, byte ptr [rbx + VIS_BAR_PAD]
+        lea r13d, [r13 + rax*2]
+        cmp dword ptr [rbx + VIS_PB_RUNS], PB_LENS
+        jne .Lpt_dims
+        movzx ecx, byte ptr [rbx + VIS_BAR_BTN]
+        movzx edx, byte ptr [rbx + VIS_BAR_PAD]
+        call lens_row_width
+        cmp r15d, eax                   /* keep fitted rows within the monitor */
+        cmovg r15d, eax
+.Lpt_dims:
+        mov dword ptr [rsp+88],r13d             /* property bar remains one row */
+        cmp byte ptr [rbx+VIS_BAR_ROWS],2
+        jne 9f
+        movzx eax,byte ptr [rbx+VIS_BAR_BTN]
+        add r13d,eax
+9:      mov edi,r13d
+        test r15d, r15d
+        jz 1f
+        add edi,dword ptr [rsp+88]
+        add edi, esi
+1:
         mov eax, dword ptr Ov(OV_SEL + RC_R)    /* x = CLAMPI(sel.right - tw, m.left, m.right - tw) */
         sub eax, r14d
         mov ecx, dword ptr [rsp + PT_M + RC_L]
@@ -1389,7 +1826,7 @@ FUNC place_toolbar
         sub eax, r13d                           /* ty */
         mov ecx, eax
         sub ecx, esi
-        sub ecx, r13d                           /* py = ty - gap - th */
+        sub ecx,dword ptr [rsp+88]             /* property row above toolbar */
         jmp 4f
 3:      mov eax, dword ptr [rsp + PT_M + RC_T]  /* inside */
         add eax, edi
@@ -1405,7 +1842,7 @@ FUNC place_toolbar
         cmovg eax, ecx
         mov ecx, eax
         sub ecx, esi
-        sub ecx, r13d
+        sub ecx,dword ptr [rsp+88]
 4:      mov edx, dword ptr [rsp + PT_TMP]
         mov dword ptr [rbx + VIS_TB + RC_L], edx
         mov dword ptr [rbx + VIS_TB + RC_T], eax
@@ -1423,17 +1860,50 @@ FUNC place_toolbar
         mov dword ptr [rbx + VIS_PB + RC_T], ecx
         add edx, r15d
         mov dword ptr [rbx + VIS_PB + RC_R], edx
-        add ecx, r13d
+        add ecx,dword ptr [rsp+88]
         mov dword ptr [rbx + VIS_PB + RC_B], ecx
 .Lpt_tip:
-        cmp dword ptr Ov(OV_TIP), 0
-        je .Lpt_key
+        mov rcx, rbx
+        lea rdx, [rsp + PT_M]
+        call toolbar_apply_position
+        /* Keep the size badge clickable when both bars sit above the selection.
+         * Resolve it before the tooltip so delayed hover cannot move it. */
+        lea rsi, [rbx + VIS_LABEL]
+        lea r14, [rbx + VIS_TB]
+        OVERLAP rsi, r14, 16f
+        jmp .Lpt_badge
+16:     lea r14, [rbx + VIS_PB]
+        OVERLAP rsi, r14, .Lpt_tip_start
+.Lpt_badge:
+        RCOPY([rsp+PT_ABOVE], [rsi])
+        mov edi, -1
+17:     mov rcx, rbx
+        mov rdx, rsi
+        lea r8, [rsp + PT_M]
+        mov r9d, edi
+        call free_lane
+        test eax, eax
+        jnz .Lpt_tip_start
+        RCOPY([rsi], [rsp+PT_ABOVE])
+        neg edi
+        jns 17b
+        cmp edi, -2
+        je .Lpt_tip_start
+        dec edi
+        jmp 17b
+.Lpt_tip_start:
+        mov eax, dword ptr Ov(OV_KEY_FOCUS)
+        test eax, eax
+        cmovz eax, dword ptr Ov(OV_TIP)
+        mov dword ptr [rsp + PT_TIP], eax
+        test eax, eax
+        jz .Lpt_key
         mov rcx, rbx
         lea rdx, [rsp + PT_ITEMS]
         call tb_items
         lea rsi, [rsp + PT_ITEMS]
         mov ecx, eax
-        mov edx, dword ptr Ov(OV_TIP)
+        mov edx, dword ptr [rsp + PT_TIP]
 5:      test ecx, ecx
         jle .Lpt_key
         cmp dword ptr [rsi + ITEM_ID], edx
@@ -1442,14 +1912,11 @@ FUNC place_toolbar
         dec ecx
         jmp 5b
 6:      call tx_check                           /* the text's width, measured once per id; */
-        mov edi, dword ptr Ov(OV_TIP)           /* the magnifier's sizes have texts of their */
-        lea eax, [rdi - B_SIZE]                 /* own, kept 3 ids further (no button's ids) */
-        cmp eax, 2
-        ja 15f
-        cmp r12d, T_LENS
-        jne 15f
-        add edi, 3
-15:     cmp edi, 63
+        mov edi, dword ptr [rsp + PT_TIP]
+        lea eax, [rdi - B_COLOR]
+        cmp eax, B_SAMPLE - B_COLOR     /* swatches, slider and sampler have dynamic labels */
+        jbe 7f
+        cmp edi, 63
         ja 7f
         lea rax, [rip + .Ltip_ok]
         cmp byte ptr [rax + rdi], 0
@@ -1457,7 +1924,7 @@ FUNC place_toolbar
         lea rax, [rip + .Ltip_cx]
         mov eax, dword ptr [rax + rdi*4]
         jmp 8f
-7:      mov ecx, dword ptr Ov(OV_TIP)
+7:      mov ecx, dword ptr [rsp + PT_TIP]
         mov edx, r12d
         call tip_text
         mov rdx, rax
@@ -1477,8 +1944,15 @@ FUNC place_toolbar
         lea rdx, [rip + .Ltip_ok]
         mov byte ptr [rdx + rdi], 1
 8:      add eax, dword ptr [rip + .Ls14]
-        mov edi, eax                            /* w */
+        mov edi, dword ptr [rsp + PT_M + RC_R]
+        sub edi, dword ptr [rsp + PT_M + RC_L]
+        cmp edi, eax
+        cmovg edi, eax                          /* w, bounded to the monitor */
         mov r15d, dword ptr [rip + .Ls24]       /* h */
+        mov eax, dword ptr [rsp + PT_M + RC_B]
+        sub eax, dword ptr [rsp + PT_M + RC_T]
+        cmp r15d, eax
+        cmovg r15d, eax
         lea r14, [rbx + VIS_TB]                 /* bar: the one holding the button */
         mov eax, dword ptr [rsi + ITEM_RC + RC_L]
         mov ecx, dword ptr [rsi + ITEM_RC + RC_T]
@@ -1518,22 +1992,23 @@ FUNC place_toolbar
         mov dword ptr [rsp + PT_ABOVE + RC_T], ecx
         lea edx, [rax + rdi]
         mov dword ptr [rsp + PT_ABOVE + RC_R], edx
-        REQ([r14], [rbx+VIS_PB])                /* other = rect_eq(&bar, &v->pb) ? v->tb : v->pb */
-        lea rdx, [rbx + VIS_PB]
-        lea rax, [rbx + VIS_TB]
-        cmove rdx, rax
-        mov eax, dword ptr [rsp + PT_BELOW + RC_B]
-        cmp eax, dword ptr [rsp + PT_M + RC_B]
-        jg 12f
-        mov r8, rdx
-        lea rcx, [rsp + PT_TMP]
+        mov rcx, rbx
         lea rdx, [rsp + PT_BELOW]
-        API IntersectRect
+        lea r8, [rsp + PT_M]
+        mov r9d, 1
+        call free_lane
         test eax, eax
-        jnz 12f
+        jz 12f
         RCOPY([rbx+VIS_TIP], [rsp+PT_BELOW])
         jmp .Lpt_key
-12:     RCOPY([rbx+VIS_TIP], [rsp+PT_ABOVE])
+12:     mov rcx, rbx
+        lea rdx, [rsp + PT_ABOVE]
+        lea r8, [rsp + PT_M]
+        mov r9d, -1
+        call free_lane
+        test eax, eax
+        jz .Lpt_key
+        RCOPY([rbx+VIS_TIP], [rsp+PT_ABOVE])
 .Lpt_key:
         call prop_size_idx
         movsxd rsi, eax
@@ -1567,7 +2042,7 @@ FUNC place_toolbar
         setl cl
         shl rcx, 25
         or rsi, rcx
-        mov eax, dword ptr Ov(OV_TIP)
+        mov eax, dword ptr [rsp + PT_TIP]
         and eax, 0x7F
         shl rax, 26
         or rsi, rax
@@ -1585,10 +2060,29 @@ FUNC place_toolbar
         jle 14f
         bts rsi, 34
 14:     movsxd rax, r12d
-        shl rax, 35
+        shl rax, TBKEY_PROP_TOOL
         or rsi, rax
-        mov qword ptr [rbx + VIS_TB_KEY], rsi
-        add rsp, 896
+        mov eax, dword ptr Ov(OV_KEY_FOCUS)
+        shl rax, TBKEY_FOCUS
+        or rsi, rax
+        test byte ptr [rbx + VIS_PB_RUNS], PB_FINE
+        jz 91f
+        call size_visual_key
+        shl rax, TBKEY_SIZE
+        or rsi, rax
+        test byte ptr [rbx + VIS_PB_RUNS], PB_RANDOM
+        jz 91f
+        call mosaic_is_random
+        test al, al
+        jz 91f
+        bts rsi, TBKEY_RANDOM_MOSAIC
+91:     mov qword ptr [rbx + VIS_TB_KEY], rsi
+        test byte ptr [rbx + VIS_PB_RUNS], PB_COLORS
+        jz 92f
+        call ov_style_key
+        mov word ptr [rbx + VIS_STYLE], ax
+92:
+        add rsp, PT_FRAME
         pop r15
         pop r14
         pop r13
@@ -1628,6 +2122,8 @@ FUNC compute_visual
         mov dword ptr [rsp + CV_CL + RC_B], eax
         cmp dword ptr Ov(OV_PHASE), PH_SELECT
         jne .Lcv_edit
+        cmp byte ptr Ov(OV_PICKER), 0
+        jne .Lcv_picker
         cmp byte ptr Ov(OV_RUBBER), 0
         je 2f
         mov eax, dword ptr Ov(OV_DOWN + PT_X)   /* rect_corners(O.down, O.cur) */
@@ -1663,13 +2159,26 @@ FUNC compute_visual
         mov rcx, rbx
         call place_magnifier
         jmp .Lcv_ret
+.Lcv_picker:                            /* the whole screen stays bright: the color is the subject */
+        RCOPY([rbx+VIS_BRIGHT], [rsp+CV_CL])
+        cmp byte ptr Ov(OV_PIXELS), 0
+        je .Lcv_ret
+        mov rcx, rbx
+        call place_magnifier
+        jmp .Lcv_ret
 .Lcv_edit:
         RCOPY([rbx+VIS_BRIGHT], Ov(OV_SEL))
-        mov byte ptr [rbx + VIS_HANDLES], 1
+        cmp byte ptr [rip + image_editing], 0
+        sete byte ptr [rbx + VIS_HANDLES]
         mov rcx, rbx
         call place_label
         mov rcx, rbx
         call place_toolbar
+        cmp byte ptr Ov(OV_STYLE_PICK), 0
+        je .Lcv_not_sample
+        mov rcx, rbx
+        call place_magnifier
+.Lcv_not_sample:
         xorps xmm0, xmm0
         movdqu xmmword ptr [rsp + CV_A], xmm0
         movdqu xmmword ptr [rsp + CV_PB], xmm0
@@ -1898,9 +2407,18 @@ ENDF
         .endif
 SFUNC item_look
         ENDPROLOG
+        cmp ecx, B_SAMPLE
+        jae .Lil_style
         xor r8d, r8d                            /* active */
         mov eax, edx
         and eax, 15                             /* O.tool */
+        cmp ecx, B_MORE
+        jne 11f
+        mov r9d, MORE_TOOLS
+        bt r9d, eax
+        setc r8b
+        jmp 1f
+11:
         lea r9d, [rcx - T_RECT]
         cmp r9d, T_LAST - T_RECT
         ja 1f
@@ -1914,7 +2432,12 @@ SFUNC item_look
         cmp ecx, eax
         jne 2f
         mov r8d, 1
-2:      xor r9d, r9d                            /* disabled: undo, redo, front, back without their bit, id + 4 */
+2:      cmp ecx, B_RANDOM_MOSAIC
+        jne .Ltb_disabled
+        bt rdx, TBKEY_RANDOM_MOSAIC
+        setc r8b
+.Ltb_disabled:
+        xor r9d, r9d                            /* disabled: undo, redo, front, back without their bit, id + 4 */
         lea eax, [rcx - B_UNDO]
         cmp eax, B_BACK - B_UNDO
         ja 10f
@@ -1947,18 +2470,34 @@ SFUNC item_look
 #endif
 6:      lea eax, [r10 + r9*4]
         lea eax, [rax + r8*8]
-        lea r11d, [rcx - B_SIZE]
+        mov r11, rdx
+        shr r11, TBKEY_FOCUS
+        and r11d, 0x7f
+        cmp ecx, r11d
+        jne 12f
+        or eax, 0x400                           /* keyboard focus underline */
+12:
+        cmp ecx, B_FINE
+        jne 91f
+        mov r11, rdx
+        shr r11, TBKEY_SIZE
+        shl r11, 16
+        or rax, r11
+        ret
+91:     lea r11d, [rcx - B_SIZE]
         cmp r11d, 2
         ja 8f
         mov r11, rdx                            /* a size disc: its color */
         shr r11, 6
         and r11d, 15                            /* color index + 1 */
+        test r11d, r11d
         jz 7f
         shl r11d, 5
         or eax, r11d
         mov r11, rdx
-        shr r11, 35
-        cmp r11, T_MOSAIC
+        shr r11, TBKEY_PROP_TOOL
+        and r11d, 15
+        cmp r11d, T_MOSAIC
         jne 9f
         or eax, 0x10
 9:      ret
@@ -1976,6 +2515,9 @@ SFUNC item_look
         jne 9b
         or eax, 0x200
         ret
+.Lil_style:                              /* include focus, hover and selected color in the swatch appearance */
+        mov rax, rdx
+        ret
 ENDF
 
 /* void refresh(void): diff the new visual state against the painted one and
@@ -1987,8 +2529,9 @@ ENDF
 #define RF_TMP 560
 #define RF_SCH 576
 #define RF_ITEMS 592
-#define RF_MASK 1392
-FUNC refresh
+#define RF_MASK ((RF_ITEMS + BAR_ITEM_CAP * ITEM_BYTES + 15) & -16)
+#define RF_FRAME (RF_MASK + 128)
+HFUNC refresh, 32
         PUSHREG rbx
         PUSHREG rsi
         PUSHREG rdi
@@ -1996,7 +2539,7 @@ FUNC refresh
         PUSHREG r13
         PUSHREG r14
         PUSHREG r15
-        ALLOC 1520
+        ALLOC RF_FRAME
         ENDPROLOG
         cmp byte ptr Ov(OV_ACTIVE), 0
         je .Lrf_ret
@@ -2154,7 +2697,13 @@ FUNC refresh
         lea rcx, [rsp + RF_N + VIS_MAG]
         call inv_rect
 .Lrf_tb:
+        movzx eax, word ptr [rsp + RF_N + VIS_STYLE]
+        cmp ax, word ptr [rbx + VIS_STYLE]
+        jne .Lrf_tb_all
         cmp byte ptr [rsp + RF_SCH], 0
+        jne .Lrf_tb_all
+        mov eax, dword ptr [rsp + RF_N + VIS_HANDLES]
+        cmp eax, dword ptr [rbx + VIS_HANDLES]  /* fitted bar metrics share the padding */
         jne .Lrf_tb_all
         REQ([rsp+RF_N+VIS_TB], [rbx+VIS_TB])
         jne .Lrf_tb_all
@@ -2165,7 +2714,15 @@ FUNC refresh
         jne 1f
         mov rax, qword ptr [rsp + RF_N + VIS_TB_KEY]
         xor rax, qword ptr [rbx + VIS_TB_KEY]
-        shr rax, 26
+        mov rcx, rax
+        shr rcx, TBKEY_SIZE
+        jz 92f
+        mov rcx, qword ptr [rbx + VIS_TB_KEY]
+        shr rcx, 26
+        and ecx, 0x7f
+        cmp ecx, B_FINE
+        je 1f
+92:     shr rax, 26
         test eax, 0x7F
         jz 2f
 1:      lea rcx, [rbx + VIS_TIP]
@@ -2234,7 +2791,7 @@ FUNC refresh
         mov rax, qword ptr [rsp + RF_N + VIS_BYTES - 8]
         mov qword ptr [rbx + VIS_BYTES - 8], rax
 .Lrf_ret:
-        add rsp, 1520
+        add rsp, RF_FRAME
         pop r15
         pop r14
         pop r13
@@ -2614,9 +3171,10 @@ ENDF
 #define SY_HP 96                                /* POINT[8] */
 #define SY_R 160
 #define SY_LOOK 176
-#define SY_ITEMS 192                            /* Item[40] */
-#define SY_LD 992                               /* byte: the label was drawn */
-#define SY_FULL 993                             /* byte: the panel is drawn whole */
+#define SY_ITEMS 192
+#define SY_LD (SY_ITEMS + BAR_ITEM_CAP * ITEM_BYTES)                               /* byte: the label was drawn */
+#define SY_FRAME ((SY_LD + 2 + 15) & -16)
+#define SY_FULL (SY_LD + 1)                             /* byte: the panel is drawn whole */
 SFUNC ovp_sync
         PUSHREG rbx
         PUSHREG rsi
@@ -2625,7 +3183,7 @@ SFUNC ovp_sync
         PUSHREG r13
         PUSHREG r14
         PUSHREG r15
-        ALLOC 1008
+        ALLOC SY_FRAME
         ENDPROLOG
         ST_ENSURE
         call sh_check
@@ -2787,7 +3345,13 @@ SFUNC ovp_sync
         cmp al, byte ptr [r12 + SH_VIS + VIS_MAG_HEX]
         jne .Lsy_draw
         jmp .Lsy_place
-.Lsy_opaque:                                    /* the bars and the tooltip: their look only */
+.Lsy_opaque:
+        movzx eax, word ptr [rbx + VIS_STYLE]
+        cmp ax, word ptr [r12 + SH_VIS + VIS_STYLE]
+        jne .Lsy_draw
+        mov eax, dword ptr [rbx + VIS_HANDLES]
+        cmp eax, dword ptr [r12 + SH_VIS + VIS_HANDLES]
+        jne .Lsy_draw
         mov rax, qword ptr [rbx + VIS_TB_KEY]
         xor rax, qword ptr [r12 + SH_VIS + VIS_TB_KEY]
         mov rcx, rax
@@ -2801,7 +3365,14 @@ SFUNC ovp_sync
         mov byte ptr [rsp + SY_FULL], 0
         jmp .Lsy_draw
 8:      test ecx, ecx
+        jnz .Lsy_draw
+        shr rax, TBKEY_SIZE
         jz .Lsy_place
+        mov rax, qword ptr [rbx + VIS_TB_KEY]
+        shr rax, 26
+        and eax, 0x7f
+        cmp eax, B_FINE
+        jne .Lsy_place
 .Lsy_draw:
         cmp byte ptr [rsp + SY_FULL], 0
         je .Lsy_items
@@ -2897,7 +3468,7 @@ SFUNC ovp_sync
         mov byte ptr [r12 + SH_PIX], al
         mov eax, dword ptr Ov(OV_PHASE)
         mov dword ptr [r12 + SH_PHASE], eax
-        add rsp, 1008
+        add rsp, SY_FRAME
         pop r15
         pop r14
         pop r13
@@ -3076,6 +3647,9 @@ SFUNC refresh_dc
         jnz 7f
         mov byte ptr [rip + .Lsent], 0
         call pr_commit
+        test al, al
+        jnz 7f
+        call ov_queue_gdi
 7:      add rsp, 512
         pop r14
         pop r13
@@ -3660,6 +4234,8 @@ FUNC draw_frame
         ENDPROLOG
         mov rbx, rcx
         mov rsi, rdx
+        cmp byte ptr Ov(OV_PICKER), 0  /* the picker has no selection frame */
+        jne .Ldf_ret
         JEMPTY(rsi + VIS_BRIGHT, .Ldf_ret)
         ST_ENSURE
         mov edi, dword ptr [rip + .Lborder]
@@ -4065,7 +4641,11 @@ FUNC draw_magnifier
         mov r15d, dword ptr [rip + .Lcell]      /* cell */
         mov eax, dword ptr [rsi + VIS_MAG + RC_L]       /* grid */
         inc eax
-        mov dword ptr [rsp + DM_GRID + RC_L], eax
+        cmp byte ptr Ov(OV_PICKER),0
+        je 8f
+        mov ecx,dword ptr [rip+.Ls18]
+        lea eax,[rax+rcx*2]
+8:      mov dword ptr [rsp + DM_GRID + RC_L], eax
         imul ecx, r15d, MAG_COLS
         add eax, ecx
         mov dword ptr [rsp + DM_GRID + RC_R], eax
@@ -4388,7 +4968,13 @@ FUNC draw_magnifier
         and eax, 255
         call put_int
         mov word ptr [r8], 0
-6:      lea rcx, [rsp + DM_B]
+6:      cmp byte ptr Ov(OV_PICKER),0
+        je 8f
+        mov ecx,dword ptr [rsp+DM_COL]
+        lea rdx,[rsp+DM_L1]
+        lea r8,[rsp+DM_L2]
+        call picker_readout
+8:      lea rcx, [rsp + DM_B]
         mov edx, dword ptr [rsp + DM_INFO + RC_L]
         add edx, dword ptr [rip + .Ls7]
         mov r8d, dword ptr [rsp + DM_TY]
@@ -4403,7 +4989,19 @@ FUNC draw_magnifier
         lea r9, [rsp + DM_L2]
         mov dword ptr [rsp + 32], 0xFFFFFF
         call draw_text_at
-        API GdiFlush
+        cmp byte ptr Ov(OV_PICKER),0
+        je 8f
+        call picker_hint
+        mov r9,rax
+        lea rcx,[rsp+DM_B]
+        mov edx,dword ptr [rsp+DM_INFO+RC_L]
+        add edx,dword ptr [rip+.Ls7]
+        mov r8d,dword ptr [rip+.Ls18]
+        add r8d,r8d
+        add r8d,dword ptr [rsp+DM_TY]
+        mov dword ptr [rsp+32],0xdddddd
+        call draw_text_at
+8:      API GdiFlush
 .Ldm_ret:
         add rsp, 360
         pop r15
@@ -4420,10 +5018,29 @@ ENDF
 /* void draw_toolbar(const Surf *s, RECT B, const Visual *v): bars, buttons, tooltip */
 #define DT_B 48
 #define DT_TMP 64
+#define DT_S6 80
+#define DT_S2 84
+#define DT_S3 88
+#define DT_S7 92
 #define DT_HTIP 96
+#define DT_ICON 100
 #define DT_PS 104
 #define DT_PC 108
 #define DT_ITEMS 112
+#define DT_RATIO (DT_ITEMS + BAR_ITEM_CAP * ITEM_BYTES)
+#define DT_FRAME (((DT_RATIO + 4 + 15) & -16) + 8)
+
+.macro BAR_STYLE src, dst
+        xorps xmm0, xmm0
+        cvtsi2ss xmm0, dword ptr [rip + \src]
+        mulss xmm0, xmm1
+        LROUNDF eax, xmm0, xmm2
+        mov ecx, 1
+        cmp eax, ecx
+        cmovl eax, ecx
+        mov dword ptr [rsp + \dst], eax
+.endm
+
 FUNC draw_toolbar
         PUSHREG rbx
         PUSHREG rsi
@@ -4433,7 +5050,7 @@ FUNC draw_toolbar
         PUSHREG r13
         PUSHREG r14
         PUSHREG r15
-        ALLOC 920
+        ALLOC DT_FRAME
         ENDPROLOG
         mov rbx, rcx
         mov rsi, r8
@@ -4502,7 +5119,34 @@ FUNC draw_toolbar
         mov rax, qword ptr [rip + ui_pal]
         mov r9d, dword ptr [rax + P_EDGE*4]
         call d_frame
-4:      mov r14d, dword ptr [rip + .Ls30]       /* bs */
+4:      movzx r14d, byte ptr [rsi + VIS_BAR_BTN]
+        cmp r14d, dword ptr [rip + .Ls30]
+        jne .Ldt_fit_style
+        mov eax, dword ptr [rip + .Ls6]
+        mov dword ptr [rsp + DT_S6], eax
+        mov eax, dword ptr [rip + .Ls2]
+        mov dword ptr [rsp + DT_S2], eax
+        mov eax, dword ptr [rip + .Ls3]
+        mov dword ptr [rsp + DT_S3], eax
+        mov eax, dword ptr [rip + .Ls7]
+        mov dword ptr [rsp + DT_S7], eax
+        mov eax, dword ptr [rip + .Ls18]
+        mov dword ptr [rsp + DT_ICON], eax
+        mov dword ptr [rsp + DT_RATIO], 0x3F800000
+        jmp .Ldt_style
+.Ldt_fit_style:
+        xorps xmm1, xmm1
+        cvtsi2ss xmm1, r14d
+        xorps xmm0, xmm0
+        cvtsi2ss xmm0, dword ptr [rip + .Ls30]
+        divss xmm1, xmm0
+        movss dword ptr [rsp + DT_RATIO], xmm1
+        BAR_STYLE .Ls6, DT_S6
+        BAR_STYLE .Ls2, DT_S2
+        BAR_STYLE .Ls3, DT_S3
+        BAR_STYLE .Ls7, DT_S7
+        BAR_STYLE .Ls18, DT_ICON
+.Ldt_style:
         call prop_size_idx
         mov dword ptr [rsp + DT_PS], eax
         call prop_color_idx
@@ -4524,16 +5168,17 @@ FUNC draw_toolbar
         mov ecx, dword ptr [rdi - ITEM_BYTES + ITEM_RC + RC_R]
         cmp ecx, dword ptr [rdi + ITEM_RC + RC_L]
         jge 0f
-        mov edx, dword ptr [rip + .Ls9]
+        mov edx, dword ptr [rdi + ITEM_RC + RC_L]
+        sub edx, ecx
         shr edx, 1
         add ecx, edx
         mov dword ptr [rsp + DT_TMP + RC_L], ecx
         inc ecx
         mov dword ptr [rsp + DT_TMP + RC_R], ecx
-        add eax, dword ptr [rip + .Ls6]
+        add eax, dword ptr [rsp + DT_S6]
         mov dword ptr [rsp + DT_TMP + RC_T], eax
         mov eax, dword ptr [rdi + ITEM_RC + RC_B]
-        sub eax, dword ptr [rip + .Ls6]
+        sub eax, dword ptr [rsp + DT_S6]
         mov dword ptr [rsp + DT_TMP + RC_B], eax
         mov rcx, rbx
         lea rdx, [rsp + DT_TMP]
@@ -4548,6 +5193,14 @@ FUNC draw_toolbar
 0:      OVERLAP rdi + ITEM_RC, rbx + SURF_CL, .Ldt_next
         mov ebp, dword ptr [rdi + ITEM_ID]      /* id */
         xor r12d, r12d                          /* active */
+        cmp ebp, B_MORE
+        jne 18f
+        mov eax, dword ptr Ov(OV_TOOL)
+        mov ecx, MORE_TOOLS
+        bt ecx, eax
+        setc r12b
+        jmp 1f
+18:
         lea eax, [rbp - T_RECT]
         cmp eax, T_LAST - T_RECT
         ja 1f
@@ -4559,7 +5212,23 @@ FUNC draw_toolbar
         cmp ebp, eax
         jne 2f
         mov r12d, 1
-2:      xor r13d, r13d                          /* disabled */
+2:      cmp ebp, B_RANDOM_MOSAIC
+        jne .Ldt_disabled
+        bt qword ptr [rsi + VIS_TB_KEY], TBKEY_RANDOM_MOSAIC
+        setc r12b
+.Ldt_disabled:
+        cmp ebp, B_SAMPLE
+        jb .Ldt_state_done
+        mov ecx, ebp
+        call ov_style_active
+        movzx r12d, al
+.Ldt_state_done:
+        xor r13d, r13d                          /* disabled */
+        cmp ebp, B_SAMPLE
+        jne .Ldt_undo
+        cmp dword ptr [rsp + DT_PC], 0
+        setl r13b
+.Ldt_undo:
         cmp ebp, B_UNDO
         jne 3f
         cmp dword ptr Ov(OV_NOPS), 0
@@ -4582,7 +5251,7 @@ FUNC draw_toolbar
         mov r13d, 1
 16:     lea rcx, [rsp + DT_TMP]                 /* in = rect_inflate(r, -S(2)) */
         lea rdx, [rdi + ITEM_RC]
-        mov r8d, dword ptr [rip + .Ls2]
+        mov r8d, dword ptr [rsp + DT_S2]
         neg r8d
         call ovp_inflate
         mov rax, qword ptr [rip + ui_pal]
@@ -4602,8 +5271,50 @@ FUNC draw_toolbar
 5:      mov rcx, rbx
         lea rdx, [rsp + DT_TMP]
         call d_fill
-6:      mov eax, r14d                           /* ix = r.left + (bs - isz) * 0.5f, iy alike */
-        sub eax, dword ptr [rip + .Ls18]
+6:      mov rax, qword ptr [rsi + VIS_TB_KEY]
+        shr rax, TBKEY_FOCUS
+        and eax, 0x7f
+        cmp ebp, eax
+        jne .Ldt_icon
+        mov eax, dword ptr [rsp + DT_S6]
+        mov edx, dword ptr [rdi + ITEM_RC + RC_L]
+        add edx, eax
+        mov dword ptr [rsp + DT_TMP + RC_L], edx
+        mov edx, dword ptr [rdi + ITEM_RC + RC_R]
+        sub edx, eax
+        mov dword ptr [rsp + DT_TMP + RC_R], edx
+        mov eax, dword ptr [rdi + ITEM_RC + RC_B]
+        sub eax, dword ptr [rsp + DT_S3]
+        mov dword ptr [rsp + DT_TMP + RC_B], eax
+        sub eax, dword ptr [rsp + DT_S2]
+        mov dword ptr [rsp + DT_TMP + RC_T], eax
+        mov rcx, rbx
+        lea rdx, [rsp + DT_TMP]
+        mov rax, qword ptr [rip + ui_pal]
+        mov r8d, dword ptr [rax + P_ICON*4]
+        call d_fill
+.Ldt_icon:
+        cmp ebp, B_SAMPLE
+        jb .Ldt_size_icon
+        mov rcx, rbx
+        mov edx, ebp
+        lea r8, [rdi + ITEM_RC]
+        call ov_style_button
+        test al, al
+        jnz .Ldt_next
+.Ldt_size_icon:
+        cmp ebp, B_FINE
+        jne 91f
+        mov rcx, rbx
+        lea rdx, [rdi + ITEM_RC]
+        mov r8, qword ptr [rsi + VIS_TB_KEY]
+        shr r8, TBKEY_SIZE
+        lea r9, [rsp + DT_B]
+        call size_slider_paint
+        jmp .Ldt_next
+91:
+        mov eax, r14d                           /* ix = r.left + (bs - isz) * 0.5f, iy alike */
+        sub eax, dword ptr [rsp + DT_ICON]
         xorps xmm0, xmm0
         cvtsi2ss xmm0, eax
         mulss xmm0, dword ptr [rip + .Lf_half]
@@ -4624,7 +5335,21 @@ FUNC draw_toolbar
         ja 7f
         lea edx, [rcx + DIC_RECT]                /* a tool */
         jmp 8f
-7:      lea ecx, [rbp - B_UNDO]
+7:      cmp ebp, B_MORE
+        jne 17f
+        mov edx, DIC_MORE
+        jmp 8f
+17:     cmp ebp, B_RANDOM_MOSAIC
+        jne .Ldt_cmd
+        mov edx, DIC_RANDOM_MOSAIC
+        jmp 8f
+.Ldt_cmd:
+        cmp ebp, B_LONG_RIGHT                   /* its own icon: the command range's arithmetic stops at B_LAST */
+        jne .Ldt_cmd_range
+        mov edx, DIC_LONG_RIGHT
+        jmp 8f
+.Ldt_cmd_range:
+        lea ecx, [rbp - B_UNDO]
         cmp ecx, B_LAST - B_UNDO
         ja 9f
         cmp ebp, B_OK                           /* a command */
@@ -4635,7 +5360,7 @@ FUNC draw_toolbar
 10:     lea edx, [rcx + DIC_UNDO]
 8:      mov dword ptr [rsp + 40], eax
         xorps xmm0, xmm0
-        cvtsi2ss xmm0, dword ptr [rip + .Ls18]
+        cvtsi2ss xmm0, dword ptr [rsp + DT_ICON]
         movss dword ptr [rsp + 32], xmm0
         mov rcx, rbx
         call d_icon
@@ -4653,7 +5378,9 @@ FUNC draw_toolbar
         lea rax, [rip + kColors]
         mov eax, dword ptr [rax + rdx*4]
         jmp 12f
-13:     xor eax, eax                            /* not a palette color: the pick's own */
+13:     mov eax, dword ptr Ov(OV_TE_COLOR)       /* not a palette color: the text's or pick's own */
+        cmp byte ptr Ov(OV_TE_ON), 0
+        jne 12f
         movsxd rdx, dword ptr Ov(OV_PICK)
         test edx, edx
         js 12f
@@ -4677,6 +5404,7 @@ FUNC draw_toolbar
         mulss xmm2, dword ptr [rip + .Lf_half]
         lea rdx, [rip + .Lrad]
         movss xmm3, dword ptr [rdx + rcx*4]
+        mulss xmm3, dword ptr [rsp + DT_RATIO]
         mov rcx, rbx
         call d_disc
         jmp .Ldt_next
@@ -4688,18 +5416,18 @@ FUNC draw_toolbar
         jne 15f
         lea rcx, [rsp + DT_TMP]
         lea rdx, [rdi + ITEM_RC]
-        mov r8d, dword ptr [rip + .Ls3]
+        mov r8d, dword ptr [rsp + DT_S3]
         neg r8d
         call ovp_inflate
         mov rcx, rbx
         lea rdx, [rsp + DT_TMP]
-        mov r8d, dword ptr [rip + .Ls2]
+        mov r8d, dword ptr [rsp + DT_S2]
         mov rax, qword ptr [rip + ui_pal]
         mov r9d, dword ptr [rax + P_RING*4]
         call d_frame
 15:     lea rcx, [rsp + DT_TMP]
         lea rdx, [rdi + ITEM_RC]
-        mov r8d, dword ptr [rip + .Ls7]
+        mov r8d, dword ptr [rsp + DT_S7]
         neg r8d
         call ovp_inflate
         lea rax, [rip + kColors]
@@ -4709,7 +5437,7 @@ FUNC draw_toolbar
         call d_fill
         lea rcx, [rsp + DT_TMP]
         lea rdx, [rdi + ITEM_RC]
-        mov r8d, dword ptr [rip + .Ls7]
+        mov r8d, dword ptr [rsp + DT_S7]
         neg r8d
         call ovp_inflate
         mov rcx, rbx
@@ -4738,9 +5466,12 @@ FUNC draw_toolbar
         mov rax, qword ptr [rip + ui_pal]
         mov r9d, dword ptr [rax + P_TIP_EDGE*4]
         call d_frame
-        mov ecx, dword ptr Ov(OV_TIP)
         mov rdx, qword ptr [rsi + VIS_TB_KEY]
-        shr rdx, 35                             /* the property bar's tool */
+        mov rcx, rdx
+        shr rcx, 26
+        and ecx, 0x7F                           /* the visible tooltip */
+        shr rdx, TBKEY_PROP_TOOL
+        and edx, 15
         call tip_text
         mov r8, rax
         lea rcx, [rsp + DT_B]
@@ -4750,7 +5481,7 @@ FUNC draw_toolbar
         call draw_text_in
         API GdiFlush
 .Ldt_ret:
-        add rsp, 920
+        add rsp, DT_FRAME
         pop r15
         pop r14
         pop r13
@@ -4764,7 +5495,7 @@ ENDF
 
 /* void paint_band(HDC hdc, RECT B): paint B (at most BAND_H rows) through the band
  * buffer: blitted to hdc, or uploaded to the composition layer */
-FUNC paint_band
+HFUNC paint_band, 32
         ENDPROLOG
         mov r8d, dword ptr Ov(OV_BAND + IMG_W)
         jmp paint_rect
@@ -4902,7 +5633,13 @@ SFUNC paint_rect
         mov dword ptr [rsp + 40], eax
         call text_draw
         API GdiFlush
-        lea rcx, [rsp + PB_TMP]
+        movzx eax, word ptr Ov(OV_TE_CARET)
+        cmp ax, word ptr Ov(OV_TE_ANCHOR)
+        je 8f
+        lea rcx, [rsp + PB_SC]                  /* the selected characters highlighted */
+        mov rdx, qword ptr Ov(OV_BAND + IMG_DC)
+        call text_sel_paint
+8:      lea rcx, [rsp + PB_TMP]
         mov rdx, qword ptr Ov(OV_TE_BUF)
         mov r8d, dword ptr Ov(OV_TE_LEN)
         mov r9, qword ptr Ov(OV_TE_POS)
@@ -4962,6 +5699,12 @@ SFUNC paint_rect
         call draw_magnifier
         jmp 5f
 4:      call draw_toolbar
+        cmp byte ptr Ov(OV_STYLE_PICK), 0
+        je 5f
+        lea rcx, [rsp + PB_S]
+        lea rdx, [rsp + PB_B]
+        lea r8, Ov(OV_VIS)
+        call draw_magnifier
 5:      test r14d, D_HANDLE                     /* the selection handle, as draw_frame draws it */
         jz 6f
         RCOPY([rsp+PB_TMP], [rsp+PB_B])
@@ -5112,8 +5855,11 @@ SFUNC tall_rows
         OVERLAP rcx, r11, 3f
         jmp 9f
 3:      lea r11, [r10 + VIS_TIP]                /* draw_toolbar's text */
+        cmp byte ptr Ov(OV_STYLE_PICK), 0
+        jne .Lrows_mag
         cmp dword ptr Ov(OV_PHASE), PH_SELECT
         jne 4f
+.Lrows_mag:
         lea r11, [r10 + VIS_MAG]                /* draw_magnifier's */
 4:      OVERLAP rcx, r11, 5f
         jmp 9f
@@ -5170,7 +5916,7 @@ ENDF
 #define OP_RGN 192
 #define OP_L2 2272                              /* the top layer's area to paint */
 #define OP_A 2288
-FUNC on_paint
+HFUNC on_paint, 16
         PUSHREG rbx
         PUSHREG rsi
         PUSHREG rdi
@@ -5372,6 +6118,9 @@ FUNC on_paint
         call ovp_sync
         mov byte ptr [rip + .Lsent], 0
         call pr_commit
+        test al, al
+        jnz .Lop_end
+        call ov_queue_gdi
 .Lop_end:
         mov rcx, rbx
         lea rdx, [rsp + OP_PS]

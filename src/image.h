@@ -10,11 +10,15 @@ int clip_get_image(HWND owner, Img *out, bool text);
 
 bool image_load(const WCHAR *path, Img *out);
 bool image_save(const WCHAR *path, const uint32_t *px, int stride, int w, int h); /* by extension */
+/* Publish a PNG without replacing one already there; path receives the actual name. */
+bool image_save_next_png(WCHAR *path, int cap, const uint32_t *px, int stride, int w, int h);
 bool text_image(const WCHAR *text, Img *out); /* sized for the monitor under the cursor */
 bool text_image_at(const WCHAR *text, float scale, int max_width, Img *out);
 
 /* CoCreateInstance with COM (STA) initialized on first use; ole32 is loaded lazily. */
 HRESULT com_create(const CLSID *cls, const IID *iid, void **out);
+/* Enter an STA, once, for a dialog or the shell; false when COM cannot be had. */
+bool com_init(void);
 
 /* Ask for a file name. The dialog runs in a short-lived helper process so the
  * shell's DLLs never stay loaded in the background process. x, y: the middle of the

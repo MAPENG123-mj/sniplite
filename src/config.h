@@ -1,24 +1,53 @@
-/* Settings (sniplite.ini next to the exe) and hotkey text <-> key codes. */
+/* Settings from the active sniplite.ini and hotkey text <-> key codes. */
 #pragma once
 #include "common.h"
 
-/* the last two are for text: taken from the system only while the text recognition module is there */
-enum { HK_CAPTURE = 1, HK_QUICK, HK_PIN, HK_TOGGLE, HK_OCR, HK_OCRCOPY, HK_COUNT };
+/* The two OCR shortcuts are registered only while the text recognition module is there. */
+enum { HK_CAPTURE = 1, HK_COPY, HK_QUICK, HK_PIN, HK_TOGGLE, HK_PICK, HK_RECORD, HK_OCR, HK_OCRCOPY, HK_WINDOW, HK_LONG, HK_LONG_RIGHT, HK_COUNT };
+enum { REC_FORMAT_MP4, REC_FORMAT_WMV, REC_FORMAT_COUNT };
+enum { REC_QUALITY_AUTO, REC_QUALITY_SMALL, REC_QUALITY_HIGH, REC_QUALITY_CUSTOM, REC_QUALITY_COUNT };
+enum { REC_MIN_KBPS = 500, REC_MAX_KBPS = 100000 };
+typedef struct {
+    int fps, quality, kbps;
+} RecOptions;
+extern const int rec_frame_rates[6];
+int rec_fps_index(int fps);
+bool rec_parse_kbps(const WCHAR *text, int *value);
 enum { THEME_AUTO, THEME_LIGHT, THEME_DARK }; /* the capture's bars: as Windows is set, or always one */
 /* the file names to choose from; at most so many characters of a program's name in front of one; room for the
  * longest, the program's name and its "_" included, with its 0 */
 enum { NAME_COUNT = 7, APP_CAP = 40, NAME_CAP = APP_CAP + 1 + 32 };
 
+enum {
+#define B(action, key, mod, vk, label) BK_##action,
+#include "bindings.def"
+#undef B
+    BK_COUNT
+};
 typedef struct {
+    UINT mod, vk;
+} Binding;
+extern const Binding builtin_defaults[BK_COUNT];
+Binding scroll_save_binding(void);
+bool binding_allowed(UINT mod, UINT vk);
+unsigned editor_binding(UINT vk, UINT mods);
+typedef struct {
+    Binding builtin[BK_COUNT];
+    WCHAR rec_previous[MAX_PATH];     /* retained when recordings follow the screenshot folder */
     UINT mod[HK_COUNT], vk[HK_COUNT]; /* index HK_*; vk 0 = no hotkey */
     bool gdi;                         /* GDI capture instead of DXGI */
     bool tray;                        /* show the notification-area icon */
     bool pin_top;                     /* every pin stays above other windows */
     bool pin_text;                    /* a clipboard that holds text and no picture can be pinned too */
     bool auto_update;                 /* look for a newer release after start-up, then daily */
-    bool exit_ask;                    /* ask before a capture with a selection is left (Esc, the close button) */
+    bool exit_ask;                    /* ask before leaving a capture */
     bool also_save;                   /* a capture that is copied or pinned goes into a file as well */
+    bool picker_live;                 /* continuous sampling; off keeps the panel visible to remote viewers */
+    bool rec_border;                  /* outline the active recording area */
+    bool color_hex;                    /* a picked color is copied as #RRGGBB (else R, G, B) */
     bool block_fullscreen;            /* no hotkeys while the window in front fills its screen */
+    int rec_format;                   /* 0: MP4 (H.264), 1: WMV (WMV9) */
+    RecOptions recording;
     int theme;                        /* THEME_* */
     int detect;                       /* DETECT_* (ov_layout.inc) */
     int name;                         /* which of the NAME_COUNT file names (name_format) */
@@ -26,16 +55,23 @@ typedef struct {
     int app_title;                    /* and by what: 0 the program's name, 1 the window's title */
     bool open_capture;                /* sniplite opened by hand starts a capture, and quits when it is done */
     WCHAR save_dir[MAX_PATH];         /* default save location; empty: the desktop */
+    WCHAR rec_dir[MAX_PATH];          /* where recordings go; empty: save_dir, then the desktop */
     WCHAR last_dir[MAX_PATH];         /* the folder of the file last saved through the save dialog */
     WCHAR block_apps[256];            /* no hotkeys while a program of these is in front: file names, | between them */
+    uint32_t palette[8];                  /* annotation swatches, in toolbar order (0xRRGGBB) */
 } Config;
 
 void config_defaults(Config *c);             /* Snipaste-compatible: F1 / F3 / Shift+F3; Shift+F1 quick; for text F4 / Shift+F4 */
 bool config_load(Config *c);                 /* defaults + sniplite.ini if present */
-bool config_save(const Config *c);
-void config_set_pin_top(bool on);            /* that one setting, changed from a pin's menu: into the file */
-void config_set_exit_ask(bool on);           /* and that one, from the question itself */
-void config_set_last_dir(const WCHAR *dir);  /* and the save dialog's folder, after it closed */
+enum { CONFIG_KEEP_LANGUAGE = -2 };
+/* Merge the fields edited in Preferences. Pass an LG_* value only for a language change. */
+bool config_save_changes(const Config *before, const Config *after, int language);
+bool config_create(const Config *defaults);  /* write an editable template if there is no file */
+bool config_set_pin_top(bool on);            /* from a pin's menu */
+bool config_set_exit_ask(bool on);           /* from the confirmation itself */
+bool config_set_last_dir(const WCHAR *dir);  /* after the save dialog closes */
+bool config_set_color_hex(bool on);          /* from the color picker */
+bool config_set_swatch(int slot, uint32_t rgb);
 void config_path(WCHAR *out, int cap);
 /* The name of a file made at that time, without its ending. app: a program's file name or a window's title to put in
  * front of it with a "_", or NULL; as name_app makes it. out: NAME_CAP characters; returns its length. */

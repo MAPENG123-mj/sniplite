@@ -262,5 +262,56 @@
         .long 0x41200000, 0x41380000
         .long 0x41600000, 0x40F00000
         .byte 0, 0, 0, 0
+/* Record: a camcorder body and an open lens hood. Both use the normal toolbar stroke. */
+.Lic_rec:
+        .byte 1, 9, 0, 0
+        .float 3.5, 5, 11.5, 5, 12.5, 6, 12.5, 14, 11.5, 15
+        .float 3.5, 15, 2.5, 14, 2.5, 6, 3.5, 5
+        .byte 1, 4, 0, 0
+        .float 12.5, 8.5, 17.75, 5.5, 17.75, 14.5, 12.5, 11.5
+        .byte 0, 0, 0, 0
 /* the mosaic icon's grid lines, (float)(3 + 3.5 * i) */
 .Lic_mosaic_grid: .long 0x40400000, 0x40D00000, 0x41200000, 0x41580000, 0x41880000
+.Lic_more:
+        .byte 2, 6, 0, 0
+        .float 3.4, 10, 4.2, 8.6, 5.8, 8.6, 6.6, 10, 5.8, 11.4, 4.2, 11.4
+        .byte 2, 6, 0, 0
+        .float 8.4, 10, 9.2, 8.6, 10.8, 8.6, 11.6, 10, 10.8, 11.4, 9.2, 11.4
+        .byte 2, 6, 0, 0
+        .float 13.4, 10, 14.2, 8.6, 15.8, 8.6, 16.6, 10, 15.8, 11.4, 14.2, 11.4
+        .byte 0, 0, 0, 0
+/* Five-pip die. Fill the pips so they remain legible at small toolbar sizes. */
+.Lic_random_mosaic:
+        .byte 1, 9, 0, 0
+        .float 4.5, 2.5, 15.5, 2.5, 17.5, 4.5, 17.5, 15.5, 15.5, 17.5
+        .float 4.5, 17.5, 2.5, 15.5, 2.5, 4.5, 4.5, 2.5
+        .irp pos, 6.25, 13.75
+        .byte 1, 2, 1, 0
+        .float \pos, 6.25, \pos, 6.55
+        .byte 1, 2, 1, 0
+        .float \pos, 13.45, \pos, 13.75
+        .endr
+        .byte 1, 2, 1, 0
+        .float 10, 9.85, 10, 10.15
+        .byte 0, 0, 0, 0
+/* Pipette pointing down-left. An open glass tube meets the collar and rubber bulb. */
+.Lic_sampler:
+        .byte 1, 7, 0, 0
+        .float 9.7, 6.6, 4.6, 11.7, 4.35, 13.0, 4.8, 14.2
+        .float 5.8, 15.2, 7.2, 15.05, 13.35, 8.9
+        .byte 1, 2, 0, 0
+        .float 5.2, 14.8, 2.7, 17.3
+        .byte 1, 2, 3, 0
+        .float 12.65, 7.35, 15.6, 4.4
+        .byte 1, 2, 1, 0
+        .float 8.8, 5.4, 14.6, 11.2
+        .byte 0, 0, 0, 0
+/* sideways scrolling capture: a frame open at the right, and an arrow leaving it to the right */
+.Lic_long_right:
+        .byte 1, 4, 0, 0
+        .float 11.5, 4, 2.5, 4, 2.5, 16, 11.5, 16
+        .byte 1, 2, 0, 0
+        .float 7.5, 10, 17, 10
+        .byte 1, 3, 0, 0
+        .float 13.5, 7.5, 17, 10, 13.5, 12.5
+        .byte 0, 0, 0, 0

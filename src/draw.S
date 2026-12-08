@@ -3423,9 +3423,9 @@ FUNC d_convex
         ret
 ENDF
 
-/* ---- void d_arrow(const Surf *s, float x0, float y0, float x1, float y1, float w, uint32_t c)
- * rcx = s, xmm1 = x0, xmm2 = y0, xmm3 = x1, then y1, w, c on the stack.
- * Tapered arrow: a thin-tailed shaft trapezoid unioned with a triangular head. */
+/* ---- void d_arrow(const Surf *s, float x0, float y0, float x1, float y1, float w, uint32_t c, bool uniform)
+ * rcx = s, xmm1 = x0, xmm2 = y0, xmm3 = x1, then y1, w, c, uniform on the stack.
+ * A tapered or constant-width shaft unioned with a triangular head. */
 
 #define AR_N 0x198
 #define AR_ARG(o) (AR_N + 64 + (o))
@@ -3527,6 +3527,13 @@ FUNC d_arrow
         mulss xmm8, dword ptr [rip + .Lv_half]
         movaps xmm14, xmm13
         maxss xmm14, xmm8                       /* t1 */
+        cmp byte ptr [rsp + AR_ARG(64)], 0      /* uniform shaft */
+        je 2f
+        movaps xmm8, xmm11                      /* keep a visible head on short, thick arrows */
+        mulss xmm8, dword ptr [rip + .Lv_half]
+        minss xmm14, xmm8
+        movaps xmm13, xmm14                     /* same half-width at both ends */
+2:
         /* ex = x1 - ux * head * 0.6, ey likewise */
         movaps xmm8, xmm4
         mulss xmm8, xmm7
@@ -3732,7 +3739,7 @@ ENDF
 #define IC_XMM 0xC0
 
 FUNC d_icon
-        cmp edx, 21
+        cmp edx, (.Lic_table_end - .Lic_table) / 8 - 1
         ja .Lic_ret0
         PUSHREG rbx
         PUSHREG rsi
@@ -3899,6 +3906,8 @@ ENDF
 .Lic_table:                             /* by icon id (draw.h); the mosaic is special */
         .quad .Lic_rect, .Lic_ellipse, .Lic_line, .Lic_arrow, .Lic_pen, .Lic_marker, 0
         .quad .Lic_text, .Lic_number, .Lic_spot, .Lic_lens, .Lic_undo, .Lic_redo, .Lic_pin, .Lic_save
-        .quad .Lic_close, .Lic_ok, .Lic_ocr, .Lic_ocrcopy, .Lic_long, .Lic_front, .Lic_back
+        .quad .Lic_close, .Lic_ok, .Lic_ocr, .Lic_ocrcopy, .Lic_long, .Lic_front, .Lic_back, .Lic_rec, .Lic_more
+        .quad .Lic_random_mosaic, .Lic_sampler, .Lic_long_right
+.Lic_table_end:
         .balign 4
 #include "draw_icons.inc"

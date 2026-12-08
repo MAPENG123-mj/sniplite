@@ -3,6 +3,9 @@
  * Offsets and sizes in bytes; <PREFIX>_BYTES is a structure's size. When a
  * structure changes, change it here and in every part that uses it. */
 
+/* Eight editable annotation colors, in the original toolbar order. */
+#define OV_DEFAULT_COLORS 0xE53935, 0xFB8C00, 0xFDD835, 0x43A047, 0x1E88E5, 0x8E24AA, 0x000000, 0xFFFFFF
+
 /* constants */
 #define BAND_H                       64
 #define MAG_COLS                     25
@@ -10,6 +13,7 @@
 #define TIMER_TIP                    1
 #define TIMER_CARET                  2
 #define WM_APP_SNAP_READY            (WM_APP + 5) /* from snap.c's thread: elements were found */
+#define WM_APP_PRESENT_LOST          (WM_APP + 9) /* move this capture to the GDI window */
 #define ACCENT                       0x1A8CFF
 #define MAX_WINS                     1024
 #define MAX_CHAIN                    16
@@ -33,7 +37,7 @@
 #define T_LENS                       11
 #define T_LAST                       T_LENS /* the tools are T_RECT .. T_LAST */
 #define T_COUNT                      12
-#define LENS_Z0                      2     /* the magnifier's factor at size 0 */
+#define MORE_TOOLS                   ((1 << T_ELLIPSE) | (1 << T_LINE) | (1 << T_MARKER) | (1 << T_NUMBER) | (1 << T_SPOT) | (1 << T_LENS))
 #define DR_NONE                      0
 #define DR_MOVE                      1
 #define DR_RESIZE                    2
@@ -41,6 +45,9 @@
 #define DR_BUTTON                    4
 #define DR_AMOVE                     5
 #define DR_AGRAB                     6
+#define DR_BAR                       9
+#define DR_SLIDER                    8
+#define DR_TSEL                      7 /* selecting in the text being typed */
 #define EDGE_L                       1
 #define EDGE_T                       2
 #define EDGE_R                       4
@@ -63,15 +70,33 @@
 #define B_LONG                       28
 #define B_FRONT                      29    /* in the property bar, with B_BACK */
 #define B_BACK                       30
-#define B_LAST                       B_BACK /* the commands are B_UNDO .. B_LAST */
-#define TB_ITEMS                     22    /* entries of kTbOrder, separators included; kTbPlain has two less */
+#define B_REC                        31
+#define B_LAST                       B_REC /* the commands are B_UNDO .. B_LAST */
+#define B_MORE                       32
+#define B_LONG_RIGHT                 33    /* toolbar only: sideways scrolling capture */
+#define TB_ITEMS                     24    /* entries of kTbOrder, separators included */
 #define B_SIZE                       40
+#define B_FINE                       58
+#define B_RANDOM_MOSAIC              59
+#define SLIDER_UNITS                 3
+#define LENS_SLIDER_UNITS            8
+#define LENS_ONE                     1000  /* fixed-point optical zoom */
+#define LENS_STEP                    (LENS_ONE / 10)
+#define LENS_DEFAULT                 (3 * LENS_ONE)
+#define LENS_NO_ROOM                 (-1)  /* a committed sample with no space for a 1x copy */
+#define BAR_ITEM_CAP                 (TB_ITEMS + 19)
 #define B_COLOR                      50
+#define B_SAMPLE                     61 /* pick an annotation color from the screenshot */
+#define B_FILL                       62 /* outline, solid fill, fill with a separate stroke */
+#define B_OPACITY                    65 /* highlighter opacity */
+#define B_STROKE_STYLE               66 /* line or arrow style, according to the active tool */
 #define ACT_COPY                     0
 #define ACT_SAVE                     1
 #define ACT_PIN                      2
 #define ACT_OCR                      3
 #define ACT_LONG                     4
+#define ACT_RECORD                   5
+#define ACT_LONG_RIGHT               6
 #define SHOT_MAX_TILES               16
 
 /* Tile */
@@ -109,12 +134,15 @@
 #define AN_TOOL                      0
 #define AN_COLOR                     4
 #define AN_SIZE                      8
+#define AN_CUSTOM                    12    /* byte: size chosen independently of the presets */
 #define AN_PT                        16
 #define AN_NPT                       24
 #define AN_CAP                       28
 #define AN_TEXT                      32
 #define AN_NTEXT                     40
 #define AN_NUM                       44
+#define AN_MOSAIC_SEED               AN_NUM /* mosaic only: zero for ordinary pixelation */
+#define AN_FILL                      AN_NUM /* rectangle/ellipse only; shares the number tool's field */
 #define AN_BYTES                     48
 
 /* Op */
@@ -132,6 +160,7 @@
 #define VIS_MAG                      120
 #define VIS_MAG_PT                   136
 #define VIS_MAG_HEX                  144
+#define VIS_STYLE                    146   /* word: style and custom color changes */
 #define VIS_TB                       148
 #define VIS_PB                       164
 #define VIS_TIP                      180
@@ -142,6 +171,10 @@
 #define VIS_CANVAS_VER               228
 #define VIS_CRECT                    232
 #define VIS_BYTES                    248
+#define TBKEY_PROP_TOOL              35
+#define TBKEY_RANDOM_MOSAIC          39
+#define TBKEY_SIZE                   48    /* high word: slider value, in source pixels */
+#define TBKEY_FOCUS                  40
 
 /* Item */
 #define ITEM_ID                      0
@@ -207,7 +240,10 @@
 #define OV_HAS_ACT                   2176
 #define OV_TE                        2184
 #define OV_TE_ON                     2184
+#define OV_TE_CUSTOM                 2185  /* byte: text editing retains the size mode */
 #define OV_TE_POS                    2188
+#define OV_TE_CARET                  2196 /* WORD: the caret, in WCHARs of buf */
+#define OV_TE_ANCHOR                 2198 /* WORD: the selection's other end (= caret: none) */
 #define OV_TE_BUF                    2200
 #define OV_TE_LEN                    2208
 #define OV_TE_CAP                    2212
@@ -218,6 +254,9 @@
 #define OV_HOVER                     2232
 #define OV_TIP                       2236
 #define OV_HEX                       2240
+#define OV_PICKER                    2241 /* PH_SELECT: the color picker, not a selection */
+#define OV_PICK_SKIP                 2242 /* the picker's second click of a double click */
+#define OV_PICK_SMALL                2243 /* the picker samples a small BitBlt tile */
 #define OV_S                         2244
 #define OV_FONT_S                    2248
 #define OV_FONT_UI                   2256
@@ -240,7 +279,20 @@
 #define OV_C_NS                      2728
 #define OV_C_NWSE                    2736
 #define OV_C_NESW                    2744
-#define OV_BYTES                     2752
+#define OV_PICK_MON                  2752 /* the picker's monitor, client coordinates */
+#define OV_SELECT_ACTION             2768 /* byte: ACT_LONG / ACT_RECORD after selecting, otherwise edit */
+#define OV_FINISHING                 2769 /* byte: an output action is in progress */
+#define OV_STARTING                  2770 /* byte: the overlay is preparing the first frame */
+#define OV_PRESENT_LOST              2771 /* byte: a GDI recovery has been queued */
+#define OV_SESSION                   2772 /* dword: changes when a new overlay becomes active */
+#define OV_KEY_FOCUS                 2776 /* toolbar item id or zero */
+#define OV_STYLE_PICK                2780 /* byte: sampling target slot + 1, zero when idle */
+#define OV_STYLE_SKIP                2781 /* byte: consume the sampler double-click */
+#define OV_FILL                      2784 /* default shape fill */
+#define OV_MARKER_ALPHA              2788 /* default highlighter opacity, zero uses 90% */
+#define OV_LINE_STYLE                2792
+#define OV_ARROW_STYLE               2796
+#define OV_BYTES                     2800
 
 /* element sizes */
 #define OV_FONTS_BYTES               16
@@ -257,7 +309,7 @@
 #define P_ICON                        6
 #define P_ICON_ON                     7    /* the tool in use */
 #define P_ICON_OFF                    8    /* nothing to undo or redo */
-#define P_OK                          9    /* the check mark */
+#define P_OK                          9    /* the main copy action */
 #define P_HIDE                        10   /* a color that would not show on the bar ... */
 #define P_SHOWN                       11   /* ... is drawn as this in the size discs */
 #define P_RING                        12   /* around the color in use */
@@ -269,3 +321,5 @@
 #define P_WARN                        18   /* its text when the page was lost, */
 #define P_ACCENT                      19   /* its check mark */
 #define P_COUNT                       20
+
+#define VIS_BAR_ROWS 145 /* byte; one or two compact rows */
