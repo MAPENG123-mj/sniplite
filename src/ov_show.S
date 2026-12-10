@@ -1264,6 +1264,14 @@ FUNC ov_begin_long_right
         jmp ov_begin_ex
 ENDF
 
+/* void ov_finish(int act): a global hotkey that arrives while the overlay is
+ * open is swallowed by RegisterHotKey, so hand its action to the capture
+ * instead of ignoring it (the overlay owns the keyboard then). */
+FUNC ov_finish
+        ENDPROLOG
+        jmp finish
+ENDF
+
 /* void ov_gpu_changed(void): the GPU state changed; build the composition for the
  * new device now, so the next capture does not pay for it. */
 FUNC ov_gpu_changed
@@ -1612,7 +1620,17 @@ FUNC finish
         mov eax, dword ptr [rsp + FI_SESSION]
         cmp eax, dword ptr OV(OV_SESSION)
         jne .Lfi_ret
-        call show_overlay
+        /* The overlay is still visible when a long screenshot or a recording
+         * failed to start (those paths never hide it). Re-running show_overlay
+         * would cloak and re-commit the window, and a failure there cancels the
+         * whole capture. Just repaint in place instead. */
+        mov rcx, qword ptr OV(OV_HWND)
+        API IsWindowVisible
+        test eax, eax
+        jz 7f
+        call refresh
+        jmp .Lfi_ret
+7:      call show_overlay
         test al, al
         jz .Lfi_cancel
         jmp .Lfi_ret

@@ -1194,6 +1194,10 @@ X(TRAY_CAPTURE_TOOLS, "截图工具", "截圖工具", "Capture tools", "キャ�
   "Outils de capture", "Aufnahmewerkzeuge", "Herramientas de captura")
 X(TRAY_PINS, "贴图", "貼圖", "Pinned images", "ピン留め画像", "고정 이미지",
   "Images épinglées", "Angeheftete Bilder", "Imágenes fijadas")
+X(TRAY_HISTORY, "最近截图", "最近截圖", "Recent captures", "最近のキャプチャ", "최근 캡처",
+  "Captures récentes", "Letzte Aufnahmen", "Capturas recientes")
+X(M_HISTORY_OPEN, "打开历史文件夹", "開啟歷史資料夾", "Open history folder", "履歴フォルダーを開く", "기록 폴더 열기",
+  "Ouvrir le dossier d'historique", "Verlaufsordner öffnen", "Abrir carpeta de historial")
 X(TAB_ADVANCED, "高级", "進階", "Advanced", "詳細設定", "고급", "Avancé", "Erweitert", "Avanzado")
 X(SETTINGS_BACK, "返回高级", "返回進階", "Back to Advanced", "詳細設定に戻る", "고급으로 돌아가기",
   "Retour aux options avancées", "Zurück zu Erweitert", "Volver a Avanzado")
@@ -1233,6 +1237,10 @@ X(REC_SAVE_FILTER,
   "Vidéo MP4 (*.mp4)|*.mp4|Vidéo WMV (*.wmv)|*.wmv|",
   "MP4-Video (*.mp4)|*.mp4|WMV-Video (*.wmv)|*.wmv|",
   "Vídeo MP4 (*.mp4)|*.mp4|Vídeo WMV (*.wmv)|*.wmv|")
+X(LONG_START_FAILED, "长截图未能启动，请重试", "長截圖未能啟動，請重試", "Scrolling capture could not start; try again",
+  "長いキャプチャを開始できませんでした。もう一度お試しください", "긴 캡처를 시작할 수 없습니다. 다시 시도하세요",
+  "La capture défilante n'a pas pu démarrer, réessayez", "Scroll-Aufnahme konnte nicht starten, bitte erneut versuchen",
+  "No se pudo iniciar la captura desplazante, inténtelo de nuevo")
 
 #endif
 

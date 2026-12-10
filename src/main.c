@@ -5,6 +5,7 @@
 #include "common.h"
 #include "config.h"
 #include "draw.h"
+#include "history.h"
 #include "image.h"
 #include "image_edit.h"
 #include "install.h"
@@ -1567,6 +1568,9 @@ static DWORD WINAPI also_helper(void *give)
  * x, y: the middle of where the capture was on the screen. */
 void also_save(const uint32_t *px, int w, int h, int x, int y)
 {
+    /* Keep a copy in the history folder regardless of the also-save setting, so
+     * a pinned capture can be found again after an exit. Never disturbs capture. */
+    history_save(px, w, h);
     HANDLE *give = D.cfg.also_save ? mem_alloc(2 * sizeof *give) : NULL, th = NULL;
     if (!give)
         return;
@@ -2766,8 +2770,21 @@ enum {
     TM_EXIT,
     TM_REC_PAUSE,
     TM_REC_RESUME,
-    TM_REC_END
+    TM_REC_END,
+    TM_HISTORY_OPEN,          /* open the history folder in Explorer */
+    TM_HISTORY_BASE = 100     /* 100..: one entry per recent capture; keeps clear of the ids above */
 };
+
+#define HISTORY_MENU_MAX 12
+static WCHAR *tray_history_paths[HISTORY_MENU_MAX];
+static int tray_history_count = 0;
+
+static void tray_history_clear(void)
+{
+    for (int i = 0; i < tray_history_count; i++)
+        mem_free(tray_history_paths[i]);
+    tray_history_count = 0;
+}
 
 /* Private copies and --once processes can record on the same desktop. */
 static HWND tray_recorder(void)
@@ -2829,6 +2846,28 @@ static void tray_menu(POINT at)
                 DestroyMenu(pins);
         }
     }
+    /* Recent captures: a submenu of the newest PNGs in the history folder. */
+    tray_history_clear();
+    tray_history_count = history_list(tray_history_paths, HISTORY_MENU_MAX);
+    if (tray_history_count) {
+        HMENU hist = CreatePopupMenu();
+        if (hist) {
+            for (int i = 0; i < tray_history_count; i++) {
+                const WCHAR *slash = wcsrchr(tray_history_paths[i], L'\\');
+                const WCHAR *label = slash ? slash + 1 : tray_history_paths[i];
+                WCHAR text[80];
+                lstrcpynW(text, label, COUNTOF(text));
+                WCHAR *dot = wcsrchr(text, L'.');
+                if (dot)
+                    *dot = 0; /* hide the .png */
+                AppendMenuW(hist, MF_STRING, TM_HISTORY_BASE + i, text);
+            }
+            AppendMenuW(hist, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(hist, MF_STRING, TM_HISTORY_OPEN, T(M_HISTORY_OPEN));
+            if (!AppendMenuW(m, MF_POPUP, (UINT_PTR)hist, T(TRAY_HISTORY)))
+                DestroyMenu(hist);
+        }
+    }
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     menu_item(m, TM_SETTINGS, T(M_SETTINGS), 0, true);
     menu_item(m, TM_HELP, T(M_HELP), 0, true);
@@ -2844,6 +2883,14 @@ static void tray_menu(POINT at)
     tray_menu_rec_state = -1;
     PostMessageW(D.hwnd, WM_NULL, 0, 0);
     DestroyMenu(m);
+    /* A history entry restores its PNG as a fresh pin. Use the path before clearing. */
+    if (cmd >= TM_HISTORY_BASE && cmd < TM_HISTORY_BASE + tray_history_count) {
+        int at = cmd - TM_HISTORY_BASE;
+        history_restore(tray_history_paths[at]);
+        tray_history_clear();
+        return;
+    }
+    tray_history_clear();
     switch (cmd) {
     case TM_CAPTURE: /* let the menu's fade-out finish so it is not in the screenshot */
         SetTimer(D.hwnd, TIMER_MENU_CAPTURE, 200, NULL);
@@ -2872,6 +2919,13 @@ static void tray_menu(POINT at)
     case TM_CLOSE_PINS:
         pin_close_all();
         break;
+    case TM_HISTORY_OPEN: {
+        WCHAR dir[MAX_PATH * 2];
+        history_dir(dir, COUNTOF(dir));
+        if (dir[0])
+            ShellExecuteW(D.hwnd, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
+        break;
+    }
     case TM_DISABLE_HK:
         D.hk_disabled = !D.hk_disabled;
         for (int id = 1; id < HK_COUNT; id++)
@@ -3012,10 +3066,14 @@ static LRESULT CALLBACK daemon_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             if (!ov_active())
                 ov_begin_pick();
         } else if (wp == HK_LONG) {
-            if (!ov_active())
+            if (ov_active())
+                ov_finish(ACT_LONG);
+            else
                 ov_begin_long();
         } else if (wp == HK_LONG_RIGHT) {
-            if (!ov_active())
+            if (ov_active())
+                ov_finish(ACT_LONG_RIGHT);
+            else
                 ov_begin_long_right();
         } else if (wp == HK_RECORD) {
             if (!ov_active() && !g_rec_busy)

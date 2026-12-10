@@ -1,4 +1,5 @@
 build/
 *.ini
+!release/*.ini
 # local tests against earlier versions of the code, not part of the repository
 tests/

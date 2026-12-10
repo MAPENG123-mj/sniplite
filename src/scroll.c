@@ -316,12 +316,16 @@ static bool grow_rows(int count, bool above)
 
 static bool grab(void)
 {
+    /* Plain SRCCOPY, never CAPTUREBLT. CAPTUREBLT composites WS_EX_LAYERED
+     * windows into the captured pixels, which pulls this tool's own preview
+     * window (a dark-grey thumbnail) into the stitch as a black rectangle.
+     * The page content is a normal window and needs no CAPTUREBLT to read. */
     HDC scr = GetDC(NULL);
     if (!scr)
         return false;
     bool ok = L.horizontal
-        ? BitBlt(L.raw.dc, 0, 0, L.screen_w, L.screen_h, scr, L.rc.left, L.rc.top, SRCCOPY | CAPTUREBLT)
-        : BitBlt(L.shot.dc, 0, 0, L.w, L.h, scr, L.rc.left, L.rc.top, SRCCOPY | CAPTUREBLT);
+        ? BitBlt(L.raw.dc, 0, 0, L.screen_w, L.screen_h, scr, L.rc.left, L.rc.top, SRCCOPY)
+        : BitBlt(L.shot.dc, 0, 0, L.w, L.h, scr, L.rc.left, L.rc.top, SRCCOPY);
     ReleaseDC(NULL, scr);
     if (ok && L.horizontal)
         transpose_to_shot();
@@ -1177,6 +1181,14 @@ static void select_auto_target(POINT point)
     }
 }
 
+/* A start that fails leaves the capture open; tell the user instead of only beeping. */
+static void long_start_failed(POINT at, int w, int h)
+{
+    WCHAR dim[48];
+    wsprintfW(dim, L"%d \x00D7 %d", w, h);
+    notice_corner(T(LONG_START_FAILED), dim, at, 4000);
+}
+
 /* Called by the capture, which closes when the new controls are ready. */
 static bool long_begin_ex(bool horizontal)
 {
@@ -1187,24 +1199,22 @@ static bool long_begin_ex(bool horizontal)
     const RECT *sel = (const RECT *)(O + OV_SEL);
     RECT rc = {sh->vx + sel->left, sh->vy + sel->top, sh->vx + sel->right, sh->vy + sel->bottom};
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    POINT at = {(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
     if (w < 32 || h < 32)
-        return false;
+        goto fail;
     MONITORINFO mi = {sizeof mi};
     if (!GetMonitorInfoW(MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST), &mi))
-        return false;
-    POINT mid = {(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
-    L.rc = rc, L.s = dpi_scale_at(mid);
+        goto fail;
+    L.rc = rc, L.s = dpi_scale_at(at);
     L.screen_w = w, L.screen_h = h;
     L.save = scroll_save_binding();
     L.hover = L.down = -1;
     L.on = true;
-    select_auto_target(mid);
+    select_auto_target(at);
     L.auto_on = L.target != NULL;
     L.auto_manual = !L.auto_on;
-    if (!stitch_start(L.horizontal ? h : w, L.horizontal ? w : h)) {
-        long_end(false);
-        return false;
-    }
+    if (!stitch_start(L.horizontal ? h : w, L.horizontal ? w : h))
+        goto fail;
 
     WNDCLASSW wc = {0};
     wc.lpfnWndProc = long_proc;
@@ -1246,23 +1256,17 @@ static bool long_begin_ex(bool horizontal)
     /* The bar fits the monitor's work area, including when its buttons wrap. */
     int bw, bh;
     RECT work = mi.rcWork;
-    if (!bar_layout(work, ocr_there != 0, &bw, &bh)) {
-        long_end(false);
-        return false;
-    }
+    if (!bar_layout(work, ocr_there != 0, &bw, &bh))
+        goto fail;
     int bx = CLAMPI(rc.right - bw, work.left, work.right - bw), by = rc.bottom + gap;
     if (by + bh > work.bottom)
         by = rc.top - gap - bh >= work.top ? rc.top - gap - bh : rc.bottom - bh - px(6);
     by = CLAMPI(by, work.top, work.bottom - bh);
     L.bar = make(0, bx, by, bw, bh);
-    if (!L.bar || !img_create(&L.barimg, bw, bh)) {
-        long_end(false);
-        return false;
-    }
-    if (!SetTimer(L.bar, TIMER_GRAB, 150, NULL)) {
-        long_end(false);
-        return false;
-    }
+    if (!L.bar || !img_create(&L.barimg, bw, bh))
+        goto fail;
+    if (!SetTimer(L.bar, TIMER_GRAB, 150, NULL))
+        goto fail;
     int round = 2; /* DWMWCP_ROUND, Windows 11; ignored before */
     DwmSetWindowAttribute(L.bar, 33, &round, sizeof round);
     hotkeys(true);
@@ -1273,6 +1277,10 @@ static bool long_begin_ex(bool horizontal)
     long_show(SW_SHOWNOACTIVATE);
     capture_note(END_LONG, NULL, true);
     return true;
+fail:
+    long_end(false);
+    long_start_failed(at, w, h);
+    return false;
 }
 
 bool long_begin(void) { return long_begin_ex(false); }
