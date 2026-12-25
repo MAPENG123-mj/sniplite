@@ -1985,6 +1985,8 @@ typedef struct {
     int code;
     POINT at;
     RecOutput output;
+    int x, y, w, h;      /* region, kept so "record again" can reuse it */
+    int format;          /* mp4/wmv, for the "save as" dialog */
 } RecDone;
 
 /* Where a recording goes unless the user says otherwise: the folder from the settings, the one
@@ -2108,6 +2110,8 @@ static DWORD WINAPI rec_start_thread(void *arg)
                 d->code = (int)code;
                 d->at = rs->at;
                 d->output = *out;
+                d->x = rs->x; d->y = rs->y; d->w = rs->w; d->h = rs->h;
+                d->format = rs->format;
             }
             if (!PostMessageW(D.hwnd, WM_APP_REC_DONE, 0, (LPARAM)d) && d) /* without d too: the recording is over */
                 mem_free(d);
@@ -2150,15 +2154,17 @@ bool record_begin(int x, int y, int w, int h)
     rs->border = D.cfg.rec_border;
     file_name(rs->name, at);
     lstrcpynW(rs->dir, D.cfg.rec_dir[0] ? D.cfg.rec_dir : D.cfg.save_dir, COUNTOF(rs->dir));
-    /* The overlay is hidden by now (ov_show.S), so the dialog opens on a still screen and the
-     * recording has a place before its first frame. Cancelled: the overlay comes back as it was. */
-    if (!rec_save_dialog(rs->path, COUNTOF(rs->path), rs->name, rs->format)) {
+    /* Record first, decide where to keep it when it ends. The helper writes to a temporary
+     * path; rec_message offers Save / Delete / Record again once the frames are safely on disk.
+     * No "save as" dialog before recording -- that used to interrupt the flow. */
+    if (!rec_path(rs, rs->path, COUNTOF(rs->path))) {
         CloseHandle(stop);
         mem_free(rs);
         InterlockedExchange(&g_rec_busy, 0);
+        notice_corner(T(REC_FAILED), L"", at, 4000);
         return false;
     }
-    save_dialog_done(rs->path); /* the next dialog opens in that folder */
+    wsprintfW(rs->path + lstrlenW(rs->path), L".tmp");
     HANDLE th = CreateThread(NULL, 0, rec_start_thread, rs, 0, NULL);
     if (th) {
         g_rec_cancel = stop;
@@ -2945,25 +2951,91 @@ static void tray_menu(POINT at)
     }
 }
 
+/* The base name to suggest in the save dialog: the temporary file's name without .tmp. */
+static void rec_temp_name(const WCHAR *path, WCHAR *name, int cap)
+{
+    const WCHAR *slash = wcsrchr(path, L'\\');
+    const WCHAR *base = slash ? slash + 1 : path;
+    int n = lstrlenW(base);
+    if (n > 4 && !lstrcmpiW(base + n - 4, L".tmp"))
+        n -= 4;
+    if (n >= cap)
+        n = cap - 1;
+    memcpy(name, base, n * sizeof(WCHAR));
+    name[n] = 0;
+}
+
+/* The recording finished into a temporary file. Ask what to keep: save it somewhere,
+ * throw it away, or record the same region again. The choice is the dialog's EndDialog code. */
+static INT_PTR CALLBACK rec_done_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    (void)lp;
+    switch (m) {
+    case WM_INITDIALOG:
+        SetDlgItemTextW(h, IDC_RD_ASK, T(REC_DONE_ASK));
+        SetDlgItemTextW(h, IDC_RD_SAVE, T(REC_DONE_SAVE));
+        SetDlgItemTextW(h, IDC_RD_DELETE, T(REC_DONE_DELETE));
+        SetDlgItemTextW(h, IDC_RD_AGAIN, T(REC_DONE_AGAIN));
+        SetFocus(GetDlgItem(h, IDC_RD_SAVE));
+        return FALSE; /* Enter saves by default */
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case IDC_RD_SAVE:
+        case IDC_RD_DELETE:
+        case IDC_RD_AGAIN:
+            EndDialog(h, LOWORD(wp));
+            return TRUE;
+        case IDCANCEL: /* Esc: keep the file, treat as save-but-keep-temp */
+            EndDialog(h, IDC_RD_SAVE);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
 /* WM_APP_REC_DONE: a recording is over (its file and where to say so in d), or it could not start (failed). */
 static __attribute__((noinline)) void rec_message(WPARAM failed, LPARAM lp)
 {
     RecDone *d = (RecDone *)lp;
+    bool again = false;
+    int ax = 0, ay = 0, aw = 0, ah = 0;
     if (failed) {
         POINT at = {0, 0};
         GetCursorPos(&at);
         notice_corner(T(REC_FAILED), L"", at, 4000);
     } else if (d) {
         if (d->output.path[0]) {
-            bool complete = d->code == EXIT_OK;
-            notice_corner(complete ? T(REC_SAVED) : T(REC_INTERRUPTED), d->output.path, d->at,
-                          complete ? 4000 : 4500);
+            /* The helper already wrote a complete file at the temporary path. Let the user decide. */
+            INT_PTR choice = lang_dialog_box(D.inst, IDD_REC_DONE, D.hwnd, rec_done_proc);
+            if (choice == IDC_RD_DELETE) {
+                DeleteFileW(d->output.path);
+                notice_corner(T(REC_DELETED), L"", d->at, 2500);
+            } else if (choice == IDC_RD_AGAIN) {
+                DeleteFileW(d->output.path);
+                again = true;
+                ax = d->x; ay = d->y; aw = d->w; ah = d->h;
+            } else { /* IDC_RD_SAVE: choose a final name and move the temporary file there */
+                WCHAR final[COUNTOF(d->output.path)], suggest[NAME_CAP + 8];
+                rec_temp_name(d->output.path, suggest, COUNTOF(suggest));
+                if (rec_save_dialog(final, COUNTOF(final), suggest, d->format)) {
+                    if (MoveFileExW(d->output.path, final, MOVEFILE_WRITE_THROUGH)) {
+                        save_dialog_done(final);
+                        notice_corner(T(REC_SAVED), final, d->at, 4000);
+                    } else {
+                        notice_corner(T(REC_TEMP_FAILED), d->output.path, d->at, 6000);
+                    }
+                } else {
+                    /* Cancelled: keep the temporary file so nothing is lost; say where it is. */
+                    notice_corner(T(REC_INTERRUPTED), d->output.path, d->at, 6000);
+                }
+            }
         } else {
             notice_corner(T(REC_FAILED), L"", d->at, 4000);
         }
         mem_free(d);
     }
-    if (D.once && (failed || d)) /* a once process: the notice is seen before the process goes */
+    if (D.once && (failed || lp)) /* a once process: the notice is seen before the process goes */
         notice_wait();
     if (g_rec_cancel) {
         CloseHandle(g_rec_cancel);
@@ -2971,6 +3043,8 @@ static __attribute__((noinline)) void rec_message(WPARAM failed, LPARAM lp)
     }
     InterlockedExchange(&g_rec_busy, 0);
     once_check();
+    if (again && aw >= 2 && ah >= 2) /* reuse the same selection for a fresh recording */
+        record_begin(ax, ay, aw, ah);
 }
 
 static LRESULT CALLBACK daemon_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)

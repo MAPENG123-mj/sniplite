@@ -66,6 +66,18 @@ BEGIN
     PUSHBUTTON      "", IDCANCEL, 114, 67, 52, 15
 END
 
+/* After a recording stops: keep it, discard it, or record the same region again. */
+IDD_REC_DONE DIALOGEX 0, 0, 300, 92
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "sniplite"
+FONT 9, "Microsoft YaHei UI", 400, 0, 0x86
+BEGIN
+    LTEXT           "", IDC_RD_ASK, 12, 12, 276, 26
+    PUSHBUTTON      "", IDC_RD_DELETE, 12, 62, 84, 20
+    DEFPUSHBUTTON   "", IDC_RD_SAVE, 108, 62, 84, 20
+    PUSHBUTTON      "", IDC_RD_AGAIN, 204, 62, 84, 20
+END
+
 #endif
 
 VS_VERSION_INFO VERSIONINFO

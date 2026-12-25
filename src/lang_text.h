@@ -984,9 +984,6 @@ X(TIP_OCRCOPY, "复制文字  Ctrl+Shift+C", "複製文字  Ctrl+Shift+C", "Copy
   "Copiar texto  Ctrl+Shift+C")
 X(TIP_LONG, "长截图  Ctrl+L", "長截圖  Ctrl+L", "Scrolling capture  Ctrl+L", "スクロールキャプチャ  Ctrl+L", "스크롤 캡처  Ctrl+L",
   "Capture défilante  Ctrl+L", "Scrollaufnahme  Ctrl+L", "Captura con desplazamiento  Ctrl+L")
-X(TIP_LONG_RIGHT, "向右长截图  Ctrl+Shift+L", "向右長截圖  Ctrl+Shift+L", "Sideways scrolling capture  Ctrl+Shift+L",
-  "横向スクロールキャプチャ  Ctrl+Shift+L", "가로 스크롤 캡처  Ctrl+Shift+L", "Capture défilante horizontale  Ctrl+Shift+L",
-  "Horizontale Scrollaufnahme  Ctrl+Shift+L", "Captura con desplazamiento horizontal  Ctrl+Shift+L")
 /* in the property bar, but two of the commands (B_FRONT and B_BACK follow B_LONG) */
 X(TIP_FRONT, "置于顶层", "移到最上層", "Bring to front", "最前面へ移動", "맨 앞으로 가져오기", "Mettre au premier plan",
   "In den Vordergrund", "Traer al frente")
@@ -994,6 +991,13 @@ X(TIP_BACK, "置于底层", "移到最下層", "Send to back", "最背面へ移�
   "In den Hintergrund", "Enviar al fondo")
 X(TIP_REC, "录屏  Ctrl+Shift+R", "螢幕錄影  Ctrl+Shift+R", "Record  Ctrl+Shift+R", "画面録画  Ctrl+Shift+R", "화면 녹화  Ctrl+Shift+R",
   "Enregistrer l'écran  Ctrl+Shift+R", "Bildschirm aufnehmen  Ctrl+Shift+R", "Grabar pantalla  Ctrl+Shift+R")
+/* Sideways capture's button (B_LONG_RIGHT) is outside B_UNDO..B_LAST and its tip is
+ * selected by name, so this entry must stay AFTER the continuous run above: placing
+ * it between TIP_LONG and TIP_FRONT shifts FRONT/BACK/REC by one and makes the record
+ * button show "Send to back". */
+X(TIP_LONG_RIGHT, "向右长截图  Ctrl+Shift+L", "向右長截圖  Ctrl+Shift+L", "Sideways scrolling capture  Ctrl+Shift+L",
+  "横向スクロールキャプチャ  Ctrl+Shift+L", "가로 스크롤 캡처  Ctrl+Shift+L", "Capture défilante horizontale  Ctrl+Shift+L",
+  "Horizontale Scrollaufnahme  Ctrl+Shift+L", "Captura con desplazamiento horizontal  Ctrl+Shift+L")
 /* the three sizes */
 X(TIP_SIZE0, "细  (滚轮调节)", "細  (滾輪調整)", "Thin  (wheel to change)", "細い  (ホイールで調整)",
   "가늘게  (휠로 조절)", "Fin  (molette pour changer)", "Dünn  (Mausrad zum Ändern)", "Fino  (rueda para cambiar)")
@@ -1241,6 +1245,23 @@ X(LONG_START_FAILED, "长截图未能启动，请重试", "長截圖未能啟動
   "長いキャプチャを開始できませんでした。もう一度お試しください", "긴 캡처를 시작할 수 없습니다. 다시 시도하세요",
   "La capture défilante n'a pas pu démarrer, réessayez", "Scroll-Aufnahme konnte nicht starten, bitte erneut versuchen",
   "No se pudo iniciar la captura desplazante, inténtelo de nuevo")
+/* Recorder's after-capture choice: save / delete / record again (appended here, not in the
+ * tooltip run, so the continuous S_TIP_* offsets stay untouched). */
+X(REC_DONE_TITLE, "录制完成", "錄影完成", "Recording finished", "録画が完了しました", "녹화 완료",
+  "Enregistrement terminé", "Aufnahme abgeschlossen", "Grabación finalizada")
+X(REC_DONE_ASK, "录制已临时保存。请选择如何处理：", "錄影已暫時儲存。請選擇如何處理：",
+  "The recording is saved temporarily. What would you like to do?", "録画は一時保存されました。どうしますか？",
+  "녹화가 임시 저장되었습니다. 어떻게 하시겠습니까?", "L'enregistrement est sauvegardé temporairement. Que faire ?",
+  "Die Aufnahme wurde vorläufig gespeichert. Was möchten Sie tun?", "La grabación se guardó temporalmente. ¿Qué desea hacer?")
+X(REC_DONE_SAVE, "保存…", "儲存…", "Save…", "保存…", "저장…", "Enregistrer…", "Speichern…", "Guardar…")
+X(REC_DONE_DELETE, "删除", "刪除", "Delete", "削除", "삭제", "Supprimer", "Löschen", "Eliminar")
+X(REC_DONE_AGAIN, "重新录制", "重新錄影", "Record again", "もう一度録画", "다시 녹화",
+  "Enregistrer à nouveau", "Erneut aufnehmen", "Grabar de nuevo")
+X(REC_DELETED, "录制已删除", "錄影已刪除", "Recording deleted", "録画を削除しました", "녹화 삭제됨",
+  "Enregistrement supprimé", "Aufnahme gelöscht", "Grabación eliminada")
+X(REC_TEMP_FAILED, "无法保存录制文件", "無法儲存錄影檔", "Could not save the recording", "録画を保存できませんでした",
+  "녹화를 저장할 수 없습니다", "Impossible d'enregistrer la vidéo", "Aufnahme konnte nicht gespeichert werden",
+  "No se pudo guardar la grabación")
 
 #endif
 

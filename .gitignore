@@ -1,5 +1,7 @@
 build/
 *.ini
 !release/*.ini
+# screenshot history captured while running the portable build; local, never published
+release/history/
 # local tests against earlier versions of the code, not part of the repository
 tests/

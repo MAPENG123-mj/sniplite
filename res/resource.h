@@ -170,3 +170,10 @@
 #define IDR_APP_EXE 210
 #define IDR_APP_COM 211
 #define IDR_UNINSTALL_EXE 212
+
+/* recording finished: save / delete / record again (main.c) */
+#define IDD_REC_DONE 119
+#define IDC_RD_ASK 255
+#define IDC_RD_SAVE 256
+#define IDC_RD_DELETE 257
+#define IDC_RD_AGAIN 258

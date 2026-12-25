@@ -17,9 +17,13 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 #include <windowsx.h>
 
 #define REC_ENCODER_THREADS 4
+/* System-audio (WASAPI loopback) capture, mixed into the MP4 as AAC. Optional: if no render
+ * device or an unsupported format, the recording stays video-only -- never fails because of audio. */
 #define REC_MF_VERSION 0x00020070
 #define REC_ENC_NV12 0x3231564Eu /* 'NV12' */
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -62,10 +66,36 @@ static const GUID k_enc_threads = {0xb0c8bf60, 0x16f7, 0x4951,
                                    {0xa3, 0x0b, 0x1d, 0xb1, 0x60, 0x92, 0x93, 0xd6}};
 static const GUID k_mt_video = {0x73646976, 0x0000, 0x0010,
                                 {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+static const GUID k_mt_audio = {0x73647561, 0x0000, 0x0010,
+                                {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 static const GUID k_fmt_h264 = {0x34363248, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 static const GUID k_fmt_wmv3 = {0x33564d57, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 static const GUID k_fmt_nv12 = {0x3231564e, 0x0000, 0x0010,
                                 {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+static const GUID k_fmt_pcm = {0x00000001, 0x0000, 0x0010,
+                               {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+static const GUID k_fmt_aac = {0x00001610, 0x0000, 0x0010, /* MFAudioFormat_AAC = WAVE_FORMAT_MPEG_HEAAC */
+                               {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+static const GUID k_mt_a_channels = {0x37e48bf5, 0x645e, 0x4c5b,
+                                     {0x89, 0xde, 0xad, 0xa9, 0xe2, 0x9b, 0x69, 0x6a}};
+static const GUID k_mt_a_rate = {0x5faeeae7, 0x0290, 0x4c31,
+                                 {0x9e, 0x8a, 0xc5, 0x34, 0xf6, 0x8d, 0x9d, 0xba}};
+static const GUID k_mt_a_bytes = {0x1aab75c8, 0xcfef, 0x451c,
+                                  {0xab, 0x95, 0xac, 0x03, 0x4b, 0x8e, 0x17, 0x31}};
+static const GUID k_mt_a_align = {0x322de230, 0x9eeb, 0x43bd,
+                                  {0xab, 0x7a, 0xff, 0x41, 0x22, 0x51, 0x54, 0x1d}};
+static const GUID k_mt_a_bits = {0xf2deb57f, 0x40fa, 0x4764,
+                                 {0xaa, 0x33, 0xed, 0x4f, 0x2d, 0x1f, 0xf6, 0x69}};
+static const GUID k_mt_aac_payload = {0xbfbabe79, 0x7434, 0x4d1c,
+                                      {0x94, 0xf0, 0x72, 0xa3, 0xb9, 0xe1, 0x71, 0x88}};
+static const GUID k_cls_mm_enum = {0xbcde0395, 0xe52f, 0x467c,
+                                   {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
+static const GUID k_iid_mm_enum = {0xa95664d2, 0x9614, 0x4f35,
+                                   {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
+static const GUID k_iid_audio_client = {0x1cb9ad4c, 0xdbfa, 0x4c32,
+                                        {0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}};
+static const GUID k_iid_audio_capture = {0xc8adbd64, 0xe71e, 0x48a0,
+                                         {0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}};
 
 typedef HRESULT(WINAPI *PFN_CreateDXGIFactory1)(REFIID, void **);
 typedef HRESULT(WINAPI *PFN_D3D11CreateDevice)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT,
@@ -81,6 +111,9 @@ typedef HRESULT(WINAPI *PFN_MFCreateSinkWriterFromURL)(const WCHAR *, IMFByteStr
                                                        IMFSinkWriter **);
 typedef HRESULT(WINAPI *PFN_CoInitializeEx)(void *, DWORD);
 typedef void(WINAPI *PFN_CoUninitialize)(void);
+typedef HRESULT(WINAPI *PFN_CoCreateInstance)(REFCLSID, void *, DWORD, REFIID, void **);
+typedef void *(WINAPI *PFN_CoTaskMemAlloc)(SIZE_T);
+typedef void(WINAPI *PFN_CoTaskMemFree)(void *);
 
 /* Only the hardware pointer that DXGI reports separately needs to be composited. */
 typedef struct {
@@ -90,6 +123,27 @@ typedef struct {
     bool visible;
     int x, y; /* top-left in the cropped frame */
 } RecCursor;
+
+/* Optional system-audio capture, filled only when a render device is available. */
+typedef struct {
+    HMODULE mmdevapi;
+    PFN_CoCreateInstance co_create;
+    PFN_CoTaskMemAlloc co_alloc;
+    PFN_CoTaskMemFree co_free;
+    IMMDeviceEnumerator *en;
+    IMMDevice *dev;
+    IAudioClient *client;
+    IAudioCaptureClient *capture;
+    WAVEFORMATEX *fmt;      /* the mix format returned by the device */
+    DWORD astream;         /* MF sink writer's audio stream index */
+    HANDLE thread, stop;
+    CRITICAL_SECTION lock; /* the sink writer is written by both the video and audio threads */
+    bool lock_init;
+    volatile LONG end;
+    LONGLONG frames;       /* PCM frames written, for the 100ns timestamp */
+    bool pcm16;            /* input format is 16-bit int (else 32-bit float) */
+    bool started;
+} RecAudio;
 
 typedef struct {
     HMODULE dxgi, d3d11, mfplat, mfreadwrite, ole32;
@@ -122,7 +176,11 @@ typedef struct {
     IMFSinkWriter *writer;
     DWORD stream;
     RecCursor cur;
+    RecAudio au;           /* optional; au.started == false means video-only */
 } Rec;
+
+/* System-audio helpers (defined below); rec_open_writer needs the stream one before them. */
+static void rec_audio_add_stream(Rec *r);
 
 /* ---- diagnostics ---------------------------------------------------------------- */
 
@@ -680,6 +738,10 @@ static HRESULT rec_open_writer(Rec *r, const WCHAR *path, RecOptions options)
     hr = rec_set_input(r, in);
     if (FAILED(hr))
         goto done;
+    /* Add the optional audio stream before BeginWriting. Only for MP4: the ASF/WMV sink
+     * would need a separate audio type we do not set up, so those stay video-only. */
+    if (!wmv_path(path))
+        rec_audio_add_stream(r);
     hr = IMFSinkWriter_BeginWriting(r->writer);
 
 done:
@@ -715,13 +777,267 @@ static HRESULT rec_write(Rec *r, LONGLONG ts, int fps)
         hr = IMFSample_SetSampleTime(sample, ts);
     if (SUCCEEDED(hr))
         hr = IMFSample_SetSampleDuration(sample, 10000000LL / fps);
-    if (SUCCEEDED(hr))
+    if (SUCCEEDED(hr) && r->au.started) {
+        EnterCriticalSection(&r->au.lock);
         hr = IMFSinkWriter_WriteSample(r->writer, r->stream, sample);
+        LeaveCriticalSection(&r->au.lock);
+    } else if (SUCCEEDED(hr)) {
+        hr = IMFSinkWriter_WriteSample(r->writer, r->stream, sample);
+    }
     if (buffer)
         IMFMediaBuffer_Release(buffer);
     if (sample)
         IMFSample_Release(sample);
     return hr;
+}
+
+/* ---- optional system audio (WASAPI loopback -> AAC) -------------------------------- */
+
+/* Open the default render endpoint in loopback mode and remember its mix format. Any failure
+ * leaves au zeroed: the recording simply has no sound track. */
+static void rec_audio_open(Rec *r)
+{
+    RecAudio *a = &r->au;
+    InitializeCriticalSection(&a->lock);
+    a->lock_init = true;
+    a->mmdevapi = LoadLibraryExW(L"mmdevapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!a->mmdevapi)
+        return;
+    a->co_create = (PFN_CoCreateInstance)(void *)GetProcAddress(r->ole32, "CoCreateInstance");
+    a->co_alloc = (PFN_CoTaskMemAlloc)(void *)GetProcAddress(r->ole32, "CoTaskMemAlloc");
+    a->co_free = (PFN_CoTaskMemFree)(void *)GetProcAddress(r->ole32, "CoTaskMemFree");
+    if (!a->co_create || !a->co_free || !a->co_alloc)
+        return;
+    HRESULT hr = a->co_create(&k_cls_mm_enum, NULL, CLSCTX_ALL, &k_iid_mm_enum, (void **)&a->en);
+    if (FAILED(hr) || !a->en)
+        return;
+    hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(a->en, eRender, eConsole, &a->dev);
+    if (FAILED(hr) || !a->dev)
+        return;
+    hr = IMMDevice_Activate(a->dev, &k_iid_audio_client, CLSCTX_ALL, NULL, (void **)&a->client);
+    if (FAILED(hr) || !a->client)
+        return;
+    hr = IAudioClient_GetMixFormat(a->client, &a->fmt);
+    if (FAILED(hr) || !a->fmt)
+        return;
+    /* Only 16-bit int and 32-bit float are converted. Everything else: video-only. */
+    WAVEFORMATEX *f = a->fmt;
+    if (f->wFormatTag == WAVE_FORMAT_PCM && f->wBitsPerSample == 16)
+        a->pcm16 = true;
+    else if (f->wFormatTag == WAVE_FORMAT_EXTENSIBLE && f->wBitsPerSample == 32) {
+        WAVEFORMATEXTENSIBLE *x = (WAVEFORMATEXTENSIBLE *)f;
+        a->pcm16 = false; /* float; verified by SubFormat below */
+        if (x->SubFormat.Data1 != 3) { /* IEEE_FLOAT = 3; integer 32-bit not handled */
+            a->co_free(a->fmt); a->fmt = NULL;
+            return;
+        }
+    } else {
+        a->co_free(a->fmt); a->fmt = NULL;
+        return;
+    }
+    if (f->nChannels < 1 || f->nChannels > 8 || f->nSamplesPerSec < 8000 || f->nSamplesPerSec > 192000) {
+        a->co_free(a->fmt); a->fmt = NULL;
+        return;
+    }
+    hr = IAudioClient_Initialize(a->client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+                                 10000000, 0, a->fmt, NULL);
+    if (FAILED(hr)) {
+        rec_log(L"audio init", hr);
+        a->co_free(a->fmt); a->fmt = NULL;
+        return;
+    }
+    hr = IAudioClient_GetService(a->client, &k_iid_audio_capture, (void **)&a->capture);
+    if (FAILED(hr) || !a->capture) {
+        a->co_free(a->fmt); a->fmt = NULL;
+        return;
+    }
+}
+
+static void rec_audio_write(Rec *r, const BYTE *data, UINT32 frames, UINT32 ch, bool pcm16, UINT32 rate);
+
+/* Add the AAC stream to the sink writer. Must be called between AddStream(video) and
+ * SetInputMediaType(video)/BeginWriting. Input is PCM in the device's rate/channels. */
+static void rec_audio_add_stream(Rec *r)
+{
+    RecAudio *a = &r->au;
+    if (!a->fmt || !r->writer)
+        return;
+    UINT32 rate = a->fmt->nSamplesPerSec, ch = a->fmt->nChannels;
+    IMFMediaType *out = NULL, *in = NULL;
+    HRESULT hr = r->create_media_type(&out);
+    if (FAILED(hr))
+        goto fail;
+    IMFMediaType_SetGUID(out, &k_mt_major, &k_mt_audio);
+    IMFMediaType_SetGUID(out, &k_mt_subtype, &k_fmt_aac);
+    IMFMediaType_SetUINT32(out, &k_mt_a_channels, ch);
+    IMFMediaType_SetUINT32(out, &k_mt_a_rate, rate);
+    IMFMediaType_SetUINT32(out, &k_mt_a_bytes, 12000 * ch); /* ~96 kbps per channel */
+    IMFMediaType_SetUINT32(out, &k_mt_aac_payload, 0);      /* raw AAC, not ADTS */
+    hr = IMFSinkWriter_AddStream(r->writer, out, &a->astream);
+    if (FAILED(hr)) {
+        rec_log(L"audio stream", hr);
+        goto fail;
+    }
+    hr = r->create_media_type(&in);
+    if (FAILED(hr))
+        goto fail;
+    /* AAC's input type is PCM16 regardless of the device's native format; the capture
+     * thread converts float to int16. IEEE-float input is rejected by the AAC encoder. */
+    IMFMediaType_SetGUID(in, &k_mt_major, &k_mt_audio);
+    IMFMediaType_SetGUID(in, &k_mt_subtype, &k_fmt_pcm);
+    IMFMediaType_SetUINT32(in, &k_mt_a_channels, ch);
+    IMFMediaType_SetUINT32(in, &k_mt_a_rate, rate);
+    IMFMediaType_SetUINT32(in, &k_mt_a_bits, 16);
+    IMFMediaType_SetUINT32(in, &k_mt_a_align, ch * 2);
+    IMFMediaType_SetUINT32(in, &k_mt_a_bytes, rate * ch * 2);
+    hr = IMFSinkWriter_SetInputMediaType(r->writer, a->astream, in, NULL);
+    if (FAILED(hr)) {
+        rec_log(L"audio input", hr);
+        goto fail;
+    }
+    if (in)
+        IMFMediaType_Release(in);
+    if (out)
+        IMFMediaType_Release(out);
+    return;
+fail:
+    /* The stream may have been added. Mark it unusable; the thread must not start. */
+    a->capture = NULL;
+    if (in)
+        IMFMediaType_Release(in);
+    if (out)
+        IMFMediaType_Release(out);
+}
+
+/* Collect loopback PCM, convert to 16-bit, write to the AAC stream. The thread owns its COM
+ * apartment; the sink writer is already in MTA for the whole process. */
+static DWORD WINAPI rec_audio_thread(void *arg)
+{
+    Rec *r = arg;
+    RecAudio *a = &r->au;
+    PFN_CoInitializeEx co_init = (PFN_CoInitializeEx)(void *)GetProcAddress(r->ole32, "CoInitializeEx");
+    HRESULT hr = co_init ? co_init(NULL, COINIT_MULTITHREADED) : E_FAIL;
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE)
+        return 0;
+    UINT32 rate = a->fmt->nSamplesPerSec, ch = a->fmt->nChannels;
+    IAudioClient_Start(a->client);
+    for (;;) {
+        if (WaitForSingleObject(a->stop, 0) == WAIT_OBJECT_0)
+            break;
+        Sleep(20);
+        UINT32 packet = 0;
+        while (SUCCEEDED(IAudioCaptureClient_GetNextPacketSize(a->capture, &packet)) && packet) {
+            BYTE *data = NULL;
+            UINT32 frames = 0;
+            DWORD flags = 0;
+            UINT64 devpos, qpc;
+            if (FAILED(IAudioCaptureClient_GetBuffer(a->capture, &data, &frames, &flags, &devpos, &qpc)))
+                break;
+            if (frames && !(flags & AUDCLNT_BUFFERFLAGS_SILENT) && data)
+                rec_audio_write(r, data, frames, ch, a->pcm16, rate);
+            IAudioCaptureClient_ReleaseBuffer(a->capture, frames);
+        }
+    }
+    IAudioClient_Stop(a->client);
+    if (SUCCEEDED(hr))
+        r->co_uninit();
+    return 0;
+}
+
+/* Submit one block of captured PCM. The sample format matches the input media type
+ * set on the AAC stream: the device's native float or 16-bit int, written verbatim. */
+static void rec_audio_write(Rec *r, const BYTE *data, UINT32 frames, UINT32 ch, bool pcm16, UINT32 rate)
+{
+    RecAudio *a = &r->au;
+    if (!a->started || !r->writer)
+        return;
+    UINT32 samples = frames * ch;
+    DWORD len = samples * 2; /* the AAC stream's input is always PCM16 */
+    IMFSample *sample = NULL;
+    IMFMediaBuffer *buf = NULL;
+    HRESULT hr = r->create_sample(&sample);
+    if (SUCCEEDED(hr))
+        hr = r->create_memory_buffer(len, &buf);
+    if (FAILED(hr))
+        goto done;
+    BYTE *p = NULL;
+    hr = IMFMediaBuffer_Lock(buf, &p, NULL, NULL);
+    if (FAILED(hr))
+        goto done;
+    if (pcm16) {
+        memcpy(p, data, len);
+    } else {
+        const float *src = (const float *)data;
+        short *dst = (short *)p;
+        for (UINT32 i = 0; i < samples; i++) {
+            float v = src[i] * 32768.f;
+            if (v > 32767.f) v = 32767.f;
+            if (v < -32768.f) v = -32768.f;
+            dst[i] = (short)v;
+        }
+    }
+    IMFMediaBuffer_Unlock(buf);
+    IMFMediaBuffer_SetCurrentLength(buf, len);
+    hr = IMFSample_AddBuffer(sample, buf);
+    if (FAILED(hr))
+        goto done;
+    hr = IMFSample_SetSampleTime(sample, a->frames * 10000000LL / rate);
+    if (SUCCEEDED(hr))
+        hr = IMFSample_SetSampleDuration(sample, (LONGLONG)frames * 10000000LL / rate);
+    if (SUCCEEDED(hr)) {
+        EnterCriticalSection(&a->lock);
+        hr = IMFSinkWriter_WriteSample(r->writer, a->astream, sample);
+        LeaveCriticalSection(&a->lock);
+    }
+    if (SUCCEEDED(hr))
+        a->frames += frames;
+done:
+    if (buf)
+        IMFMediaBuffer_Release(buf);
+    if (sample)
+        IMFSample_Release(sample);
+}
+
+static void rec_audio_start(Rec *r)
+{
+    RecAudio *a = &r->au;
+    if (!a->capture || !a->fmt)
+        return;
+    a->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!a->stop)
+        return;
+    a->thread = CreateThread(NULL, 0, rec_audio_thread, r, 0, NULL);
+    a->started = a->thread != NULL;
+}
+
+static void rec_audio_stop(Rec *r)
+{
+    RecAudio *a = &r->au;
+    if (!a->started)
+        return;
+    a->end = 1;
+    if (a->stop)
+        SetEvent(a->stop);
+    if (a->thread) {
+        WaitForSingleObject(a->thread, 3000);
+        CloseHandle(a->thread);
+        a->thread = NULL;
+    }
+    a->started = false;
+}
+
+static void rec_audio_close(Rec *r)
+{
+    RecAudio *a = &r->au;
+    rec_audio_stop(r);
+    if (a->capture) { IAudioCaptureClient_Release(a->capture); a->capture = NULL; }
+    if (a->client) { IAudioClient_Release(a->client); a->client = NULL; }
+    if (a->dev) { IMMDevice_Release(a->dev); a->dev = NULL; }
+    if (a->en) { IMMDeviceEnumerator_Release(a->en); a->en = NULL; }
+    if (a->fmt) { a->co_free(a->fmt); a->fmt = NULL; }
+    if (a->stop) { CloseHandle(a->stop); a->stop = NULL; }
+    if (a->mmdevapi) { FreeLibrary(a->mmdevapi); a->mmdevapi = NULL; }
+    if (a->lock_init) { DeleteCriticalSection(&a->lock); a->lock_init = false; }
 }
 
 /* ---- lifecycle ------------------------------------------------------------------- */
@@ -749,6 +1065,8 @@ static void rec_release_display(Rec *r)
 static HRESULT rec_close(Rec *r)
 {
     HRESULT result = S_OK;
+    /* Stop the audio thread before Finalize so no sample is written to a closed writer. */
+    rec_audio_stop(r);
     if (r->writer) {
         HRESULT hr = IMFSinkWriter_Finalize(r->writer);
         if (FAILED(hr)) {
@@ -768,6 +1086,7 @@ static HRESULT rec_close(Rec *r)
         r->mf_shutdown();
     if (r->com_owned && r->co_uninit)
         r->co_uninit();
+    rec_audio_close(r); /* frees WASAPI objects via ole32's CoTaskMemFree: must precede its FreeLibrary */
     if (r->mfreadwrite) FreeLibrary(r->mfreadwrite);
     if (r->mfplat) FreeLibrary(r->mfplat);
     if (r->d3d11) FreeLibrary(r->d3d11);
@@ -832,7 +1151,13 @@ static HRESULT rec_open(Rec *r, RECT region, const WCHAR *path, RecOptions optio
     r->nv12 = mem_alloc((size_t)r->out_w * (size_t)r->out_h * 3 / 2);
     if (!r->nv12)
         return E_OUTOFMEMORY;
+    /* Probe system audio before the writer exists (its format configures the AAC stream).
+     * Only MP4 carries audio; skip the probe entirely for WMV. */
+    if (!wmv_path(path))
+        rec_audio_open(r);
     hr = rec_open_writer(r, path, options);
+    if (SUCCEEDED(hr))
+        rec_audio_start(r);
     return hr;
 }
 
@@ -1223,7 +1548,8 @@ static void rec_paint(HWND h)
     SelectObject(dc, oldf);
 
     int br = (int)(9.f * s);
-    HBRUSH pbg = CreateSolidBrush(g_rec_paused ? RGB(96, 96, 104)
+    HBRUSH pbg = CreateSolidBrush(g_rec_pressed == 2 ? RGB(28, 28, 33)
+                                               : g_rec_paused ? RGB(96, 96, 104)
                                                : g_rec_pause_hover ? RGB(66, 66, 74) : RGB(48, 48, 54));
     oldbr = SelectObject(dc, pbg);
     oldpen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -1252,6 +1578,7 @@ static void rec_paint(HWND h)
     }
 
     HBRUSH bb = CreateSolidBrush(g_rec_stopping ? RGB(78, 78, 86)
+                                                : g_rec_pressed == 1 ? RGB(180, 52, 58)
                                                 : g_rec_hover ? RGB(255, 96, 101) : RGB(229, 72, 77));
     oldbr = SelectObject(dc, bb);
     oldpen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -1327,6 +1654,7 @@ static LRESULT CALLBACK rec_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         g_rec_pressed = g_rec_stopping ? 0 : PtInRect(&b, p) ? 1 : g_rec_started_set && PtInRect(&pb, p) ? 2 : 0;
         if (g_rec_pressed) {
             SetCapture(h);
+            InvalidateRect(h, NULL, FALSE); /* show the pressed state at once: no 200 ms timer lag */
         }
         return 0;
     }
