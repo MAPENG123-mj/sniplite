@@ -418,7 +418,7 @@ static void eval_candidate(int at, const Anchor *anc, int na, int *out_inliers, 
  * similar table rows); exact_dx=false uses 3-tap smoothing and +/-1px tolerance
  * as fallback for fractional-DPI horizontal resampling. */
 static bool verify_pixels_mode(int at, const Anchor *anc, int na, bool exact_dx, bool allow_smooth,
-                               int *out_ok_pct, int *out_mean_dpx)
+                               int *out_ok_pct, int *out_mean_dpx, int *out_bad_rows)
 {
     int span = L.sw;
     if (span < 8)
@@ -433,7 +433,7 @@ static bool verify_pixels_mode(int at, const Anchor *anc, int na, bool exact_dx,
         return false;
 
     int step = MAXI(1, overlap_rows / 48);
-    int checked_rows = 0, ok_rows = 0;
+    int checked_rows = 0, ok_rows = 0, bad_rows = 0;
     int64_t sum_ok_dpx = 0;
     int seen = 0;
     for (int k = 0; k < na && checked_rows < 48; k++) {
@@ -461,6 +461,9 @@ static bool verify_pixels_mode(int at, const Anchor *anc, int na, bool exact_dx,
                     continue;
             }
             uint32_t p1 = srow[i];
+            int r1 = ((int)((srow[i - 1] >> 16) & 255) + 2 * (int)((p1 >> 16) & 255) + (int)((srow[i + 1] >> 16) & 255)) >> 2;
+            int g1 = ((int)((srow[i - 1] >> 8) & 255) + 2 * (int)((p1 >> 8) & 255) + (int)((srow[i + 1] >> 8) & 255)) >> 2;
+            int b1 = ((int)(srow[i - 1] & 255) + 2 * (int)(p1 & 255) + (int)(srow[i + 1] & 255)) >> 2;
             int d;
             if (exact_dx) {
                 uint32_t p2 = crow[i];
@@ -468,9 +471,6 @@ static bool verify_pixels_mode(int at, const Anchor *anc, int na, bool exact_dx,
                     ABSDIFF((int)((p1 >> 8) & 255), (int)((p2 >> 8) & 255)) +
                     ABSDIFF((int)((p1 >> 16) & 255), (int)((p2 >> 16) & 255));
             } else {
-                int r1 = ((int)((srow[i - 1] >> 16) & 255) + 2 * (int)((p1 >> 16) & 255) + (int)((srow[i + 1] >> 16) & 255)) >> 2;
-                int g1 = ((int)((srow[i - 1] >> 8) & 255) + 2 * (int)((p1 >> 8) & 255) + (int)((srow[i + 1] >> 8) & 255)) >> 2;
-                int b1 = ((int)(srow[i - 1] & 255) + 2 * (int)(p1 & 255) + (int)(srow[i + 1] & 255)) >> 2;
                 d = 999;
                 for (int dx = -1; dx <= 1; dx++) {
                     uint32_t p2 = crow[i + dx];
@@ -493,21 +493,25 @@ static bool verify_pixels_mode(int at, const Anchor *anc, int na, bool exact_dx,
             if (rmd <= (exact_dx ? 42 : 54) && row_good * 10 >= row_tot * 6) {
                 ok_rows++;
                 sum_ok_dpx += rmd;
+            } else if (rmd > 65 && row_good * 10 < row_tot * 5) {
+                bad_rows++;
             }
         }
     }
     if (checked_rows < 6)
-        return allow_smooth ? false : verify_pixels_mode(at, anc, na, exact_dx, true, out_ok_pct, out_mean_dpx);
+        return allow_smooth ? false : verify_pixels_mode(at, anc, na, exact_dx, true, out_ok_pct, out_mean_dpx, out_bad_rows);
     *out_ok_pct = ok_rows * 100 / checked_rows;
     *out_mean_dpx = ok_rows ? (int)(sum_ok_dpx / ok_rows) : 999;
+    if (out_bad_rows)
+        *out_bad_rows = bad_rows;
     return *out_ok_pct >= (exact_dx ? 50 : 45) && *out_mean_dpx <= (exact_dx ? 36 : 45);
 }
 
 static bool verify_stationary(const Anchor *all_anc, int na_all)
 {
     if (na_all >= 12) {
-        int okp = 0, md = 0;
-        if (!verify_pixels_mode(L.pos, all_anc, na_all, true, false, &okp, &md))
+        int okp = 0, md = 0, bad = 0;
+        if (!verify_pixels_mode(L.pos, all_anc, na_all, true, false, &okp, &md, &bad))
             return false;
         return okp >= 70 && md <= 24;
     }
@@ -682,22 +686,27 @@ static bool place(int *at)
 
     /* If L.pos still strongly matches the changed rows in pixels (e.g. chroma shift + popup),
      * prefer staying at L.pos over tiny micro-shifts. */
-    int stat_okp = 0, stat_md = 999;
-    bool stat_good = verify_pixels_mode(L.pos, L.anc, na_all, true, false, &stat_okp, &stat_md);
+    /* If L.pos still strongly matches the changed rows in pixels (e.g. chroma shift + popup),
+     * do not let a mediocre candidate override L.pos. */
+    int stat_okp = 0, stat_md = 999, stat_bad = 0;
+    bool stat_good = verify_pixels_mode(L.pos, L.anc, na_all, true, false, &stat_okp, &stat_md, &stat_bad);
 
     bool any_eligible = false, any_vpx = false, saw_ambig = false;
     for (int pass = 0; pass < 2; pass++) {
         bool exact_dx = (pass == 0);
-        int okp[MAX_PEAKS] = {0}, md[MAX_PEAKS] = {0};
+        int okp[MAX_PEAKS] = {0}, md[MAX_PEAKS] = {0}, badr[MAX_PEAKS] = {0}, ov_rows[MAX_PEAKS] = {0};
         bool vok[MAX_PEAKS] = {false};
-        int best_p = -1, best_rank = -1;
+        int best_p = -1;
+        int64_t best_rank = -1;
+        int max_auto_step = L.auto_on && L.auto_delta > 0 ? MAXI(280, L.auto_delta * 2 + 100) : 0;
         for (int p = 0; p < np && best_sc[p] > 0; p++) {
             int cur_ov = MINI(best_at[p] + h, L.rows) - MAXI(best_at[p], 0);
+            ov_rows[p] = cur_ov;
             int cur_need = MINI(need_inliers, MAXI(8, best_ov[p] / 2));
             if (best_in[p] < cur_need || best_in[p] * 10 < best_ov[p] * 3)
                 continue;
             any_eligible = true;
-            vok[p] = verify_pixels_mode(best_at[p], L.anc, na_all, exact_dx, false, &okp[p], &md[p]);
+            vok[p] = verify_pixels_mode(best_at[p], L.anc, na_all, exact_dx, false, &okp[p], &md[p], &badr[p]);
             if (pass == 0 && p == 0) {
                 L.dbg_okp0 = okp[0];
                 L.dbg_md0 = md[0];
@@ -708,26 +717,50 @@ static bool place(int *at)
             if (!vok[p])
                 continue;
             /* Small overlaps (< 32 rows) require exact dx=0 alignment and stricter pixel match */
-            if (cur_ov < 32 && (!exact_dx || okp[p] < 70 || md[p] > 24))
+            if (cur_ov < 32 && (!exact_dx || okp[p] < 70 || md[p] > 24)) {
+                vok[p] = false;
                 continue;
-            if (stat_good && ABSDIFF(best_at[p], L.pos) <= 6 &&
-                stat_okp >= okp[p] && stat_md <= md[p] + 2)
+            }
+            if (stat_good && ((ABSDIFF(best_at[p], L.pos) <= 6 && stat_okp >= okp[p] && stat_md <= md[p] + 2) ||
+                              (stat_okp >= 85 && stat_md <= 30 && okp[p] < stat_okp - 10))) {
+                vok[p] = false;
                 continue;
+            }
             any_vpx = true;
-            int rank = okp[p] * best_in[p];
+            /* Strongly prefer pixel-clean candidates with zero bad rows and forward auto-scroll continuity */
+            int64_t rank = (int64_t)okp[p] * (int64_t)best_in[p];
+            if (okp[p] >= 98 && badr[p] == 0)
+                rank *= 2;
+            if (max_auto_step && best_at[p] > L.pos && best_at[p] - L.pos <= max_auto_step)
+                rank *= 4;
             if (rank > best_rank) {
                 best_rank = rank;
                 best_p = p;
             }
         }
         if (best_p >= 0) {
+            /* If pass=0 only verified a giant jump or small-overlap alias while peak 0 is continuous
+             * and nearly passed exact_dx (okp0 >= 35%), let pass=1 (3-tap) evaluate peak 0 first. */
+            if (exact_dx && !vok[0] && best_p != 0 && L.dbg_okp0 >= 35 &&
+                ((max_auto_step && !(best_at[best_p] > L.pos && best_at[best_p] - L.pos <= max_auto_step) &&
+                  best_at[0] > L.pos && best_at[0] - L.pos <= max_auto_step) ||
+                 ov_rows[0] >= 2 * ov_rows[best_p])) {
+                continue;
+            }
             bool unique = true;
+            bool p_in_auto = max_auto_step && best_at[best_p] > L.pos && best_at[best_p] - L.pos <= max_auto_step;
             for (int q = 0; q < np && best_sc[q] > 0; q++) {
                 if (q == best_p || !vok[q] || ABSDIFF(best_at[q], best_at[best_p]) <= 8)
                     continue;
+                bool q_in_auto = max_auto_step && best_at[q] > L.pos && best_at[q] - L.pos <= max_auto_step;
                 bool clearly_better = (best_in[best_p] * 2 >= best_in[q] * 3) ||
                                       (okp[best_p] >= okp[q] + 12) ||
-                                      (okp[best_p] >= okp[q] && md[best_p] * 3 <= md[q] * 2 - 4);
+                                      (okp[best_p] >= 98 && badr[best_p] == 0 && okp[q] < 98 && best_in[best_p] * 10 >= best_in[q] * 7) ||
+                                      (okp[best_p] >= 95 && badr[best_p] == 0 && badr[q] > 0 && best_in[best_p] * 10 >= best_in[q] * 7) ||
+                                      (okp[best_p] >= 65 && okp[best_p] >= okp[q] + 4 && badr[best_p] < badr[q]) ||
+                                      (okp[best_p] >= okp[q] && md[best_p] * 3 <= md[q] * 2 - 4) ||
+                                      (ov_rows[best_p] >= 2 * ov_rows[q] && best_in[best_p] * 10 >= best_in[q] * 13 && okp[best_p] >= 65) ||
+                                      (p_in_auto && !q_in_auto && okp[best_p] >= 65);
                 if (!clearly_better) {
                     unique = false;
                     saw_ambig = true;
